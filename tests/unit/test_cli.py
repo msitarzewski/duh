@@ -679,7 +679,7 @@ class TestAskIntegration:
 
 
 class TestSetupProvidersCloudflare:
-    async def test_registers_cloudflare_glm(self) -> None:
+    async def test_registers_cloudflare_workers_ai(self) -> None:
         """A config with a base_url+key provider registers it under its id."""
         from duh.cli.app import _setup_providers
         from duh.config.schema import DuhConfig, ProviderConfig
@@ -694,4 +694,4 @@ class TestSetupProvidersCloudflare:
         pm = await _setup_providers(config)
         models = pm.list_all_models()
         cf = [m for m in models if m.provider_id == "cloudflare"]
-        assert any(m.model_id == "@cf/zai-org/glm-5.2" for m in cf)
+        assert any(m.model_id == "@cf/deepseek-ai/deepseek-v4.1-flash-1017" for m in cf)
