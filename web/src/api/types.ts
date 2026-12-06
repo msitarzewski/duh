@@ -71,6 +71,8 @@ export interface AskRequest {
   rounds?: number
   decompose?: boolean
   tools?: boolean
+  budget?: number
+  token_budget?: number
 }
 
 export interface FeedbackRequest {
@@ -85,6 +87,9 @@ export interface Usage {
   input_tokens: number
   output_tokens: number
   cost_usd: number
+  uncertain_cost_usd?: number | null
+  exposure_cost_usd?: number | null
+  usage_final?: boolean | null
 }
 
 export interface AskResponse {
@@ -179,6 +184,8 @@ export interface ModelSelectionOptions {
   panel?: string[]
   proposer?: string
   challengers?: string[]
+  budget?: number
+  token_budget?: number
 }
 
 export interface ModelsResponse {
@@ -201,6 +208,15 @@ export interface CostResponse {
 
 export interface HealthResponse {
   status: string
+  capabilities?: {
+    budgets?: {
+      usd: boolean
+      total_tokens: boolean
+      scope: 'run'
+      preflight_reservations: boolean
+      pricing_basis: 'catalog'
+    }
+  }
 }
 
 // ── Decision Space types ──────────────────────────────────
@@ -324,6 +340,8 @@ export interface WSChallengeError {
 export interface WSError {
   type: 'error'
   message: string
+  code?: string
+  usage?: Usage | null
 }
 
 export type WSEvent =

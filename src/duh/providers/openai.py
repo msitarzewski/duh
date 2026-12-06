@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
+import os
 import time
+import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import openai
 
 from duh.core.errors import (
+    ConfigError,
     ModelNotFoundError,
     ProviderAuthError,
     ProviderOverloadedError,
@@ -17,11 +24,14 @@ from duh.core.errors import (
 )
 from duh.providers.base import (
     Citation,
+    ModelCapability,
     ModelInfo,
     ModelResponse,
     StreamChunk,
     TokenUsage,
     ToolCallData,
+    budgeted_call,
+    official_endpoint_matches,
     with_deadline,
 )
 from duh.providers.catalog import (
@@ -86,13 +96,37 @@ def _map_error(e: openai.APIError) -> Exception:
 
 def _build_messages(
     messages: list[PromptMessage],
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Convert PromptMessages to OpenAI chat message format.
 
     Unlike Anthropic, OpenAI accepts system messages directly in the
     messages array — no separate system parameter needed.
     """
-    return [{"role": msg.role, "content": msg.content} for msg in messages]
+    return [msg.as_dict() for msg in messages]
+
+
+def _ollama_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Preserve assistant calls and match each result to its native tool name."""
+    native: list[dict[str, Any]] = []
+    names: dict[str, str] = {}
+    for original in messages:
+        message = dict(original)
+        calls = []
+        for call in original.get("tool_calls", []):
+            function = dict(call["function"])
+            names[call["id"]] = function["name"]
+            if isinstance(function.get("arguments"), str):
+                function["arguments"] = json.loads(function["arguments"])
+            calls.append({"type": "function", "function": function})
+        if calls:
+            message["tool_calls"] = calls
+        if message.get("role") == "tool":
+            identity = message.pop("tool_call_id", None)
+            if identity not in names:
+                raise ConfigError("A tool result has no matching assistant call")
+            message["tool_name"] = names[identity]
+        native.append(message)
+    return native
 
 
 class OpenAIProvider:
@@ -110,7 +144,46 @@ class OpenAIProvider:
         client: openai.AsyncOpenAI | None = None,
         provider_id: str = PROVIDER_ID,
         timeout_seconds: float = 120.0,
+        local_models: tuple[str, ...] = (),
+        local_response_directory: str | None = None,
     ) -> None:
+        self._local_response_directory: Path | None = None
+        if local_response_directory is not None:
+            directory = Path(local_response_directory)
+            if (
+                not local_models
+                or not directory.is_absolute()
+                or directory.is_symlink()
+            ):
+                raise ConfigError(
+                    "Local response journal requires a private absolute directory"
+                )
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory.chmod(0o700)
+            self._local_response_directory = directory
+        self._local_models = local_models
+        self._local_thinking: set[str] = set()
+        self._local_tools: set[str] = set()
+        self._local_lock = asyncio.Lock()
+        if local_models:
+            if base_url != "http://127.0.0.1:11434/v1" or client is not None:
+                raise ConfigError(
+                    "Local Ollama mode requires its fixed loopback endpoint"
+                )
+            if (
+                len(local_models) > 4
+                or len(set(local_models)) != len(local_models)
+                or any(
+                    not m
+                    or len(m) > 200
+                    or "cloud" in m.lower()
+                    or any(ord(c) < 32 for c in m)
+                    for m in local_models
+                )
+            ):
+                raise ConfigError(
+                    "Choose a bounded allowlist of installed local models"
+                )
         self.timeout_seconds = timeout_seconds
         # provider_id lets one adapter serve any OpenAI-compatible host under a
         # distinct id (e.g. "cloudflare" for Workers AI) so it can run alongside
@@ -135,11 +208,77 @@ class OpenAIProvider:
     def provider_id(self) -> str:
         return self._provider_id
 
+    @property
+    def supports_tool_history(self) -> bool:
+        return True
+
     def supports_native_search(self, model_id: str) -> bool:
         """Whether this adapter can search natively for this model."""
         return self._provider_id == PROVIDER_ID and model_id in _SEARCH_MODELS
 
+    def _catalog_pricing_qualified(self) -> bool:
+        """Bind catalog prices to the effective provider endpoint, not a proxy."""
+        if self._local_models:
+            return True  # explicit local execution has zero API price
+        try:
+            endpoint = str(self._client.base_url)
+        except (AttributeError, TypeError, ValueError):
+            return False
+        if self._provider_id == PROVIDER_ID:
+            return official_endpoint_matches(endpoint, "api.openai.com", r"/v1/?")
+        if self._provider_id == "cloudflare":
+            return official_endpoint_matches(
+                endpoint,
+                "api.cloudflare.com",
+                r"/client/v4/accounts/[A-Za-z0-9_-]+/ai/v1/?",
+            )
+        return False
+
     async def list_models(self) -> list[ModelInfo]:
+        if self._local_models:
+            async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+                response = await client.get("http://127.0.0.1:11434/api/tags")
+                response.raise_for_status()
+                installed = response.json().get("models", [])
+            result = []
+            for name in self._local_models:
+                found = next((m for m in installed if m.get("name") == name), None)
+                if (
+                    not found
+                    or not found.get("digest")
+                    or not 0 < found.get("size", 0) <= 32 * 1024**3
+                    or any(
+                        found.get(k) for k in ("remote_host", "remote_model", "remote")
+                    )
+                ):
+                    raise ConfigError(
+                        "The local model allowlist no longer matches installed weights"
+                    )
+                async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+                    details = await client.post(
+                        "http://127.0.0.1:11434/api/show", json={"model": name}
+                    )
+                    details.raise_for_status()
+                    descriptor = details.json()
+                if any(
+                    descriptor.get(k) for k in ("remote_host", "remote_model")
+                ) or "completion" not in descriptor.get("capabilities", []):
+                    raise ConfigError(
+                        "Local research requires installed text-generation weights"
+                    )
+                if not any(
+                    k.endswith(".context_length") and isinstance(v, int) and v >= 65536
+                    for k, v in descriptor.get("model_info", {}).items()
+                ):
+                    raise ConfigError(
+                        "Local research requires at least a 64K declared context"
+                    )
+                if "thinking" in descriptor.get("capabilities", []):
+                    self._local_thinking.add(name)
+                if "tools" in descriptor.get("capabilities", []):
+                    self._local_tools.add(name)
+                result.append(self._resolve_model_info(name))
+            return result
         return [
             ModelInfo(
                 provider_id=self._provider_id,
@@ -150,6 +289,11 @@ class OpenAIProvider:
                 max_output_tokens=m["max_output_tokens"],
                 input_cost_per_mtok=m["input_cost_per_mtok"],
                 output_cost_per_mtok=m["output_cost_per_mtok"],
+                pricing_known=self._catalog_pricing_qualified(),
+                cached_input_cost_per_mtok=m.get("cached_input_cost_per_mtok"),
+                long_context_threshold=m.get("long_context_threshold"),
+                long_input_multiplier=m.get("long_input_multiplier", 1.0),
+                long_output_multiplier=m.get("long_output_multiplier", 1.0),
             )
             for m in self._known_models
         ]
@@ -167,7 +311,24 @@ class OpenAIProvider:
         tools: list[dict[str, object]] | None = None,
         web_search: bool = False,
     ) -> ModelResponse:
+        if budgeted_call.get() and not self._catalog_pricing_qualified():
+            raise ConfigError(
+                "Budget enforcement requires catalog pricing for this provider endpoint"
+            )
         api_messages = _build_messages(messages)
+        if self._local_models:
+            if web_search:
+                raise ConfigError("Local providers do not support hosted native search")
+            async with self._local_lock:
+                return await self._send_local(
+                    api_messages,
+                    model_id,
+                    max_tokens,
+                    temperature,
+                    tools,
+                    response_format,
+                    stop_sequences,
+                )
 
         kwargs: dict[str, Any] = {
             "model": model_id,
@@ -205,13 +366,34 @@ class OpenAIProvider:
             # reasoning_effort is incompatible with function tools on
             # /v1/chat/completions for gpt-5.x models.
             if model_id in _REASONING_EFFORT_MODELS:
-                kwargs["reasoning_effort"] = "high"
+                kwargs["reasoning_effort"] = "medium" if budgeted_call.get() else "high"
         if web_search and model_id in _SEARCH_MODELS:
             kwargs["web_search_options"] = {}
 
+        if model_id in {"gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-5-mini"}:
+            import hashlib
+
+            # Stable per-question/role routing, never an API key or raw user text.
+            prefix = []
+            for message in api_messages:
+                if message["role"] == "assistant":
+                    break
+                prefix.append(message)
+            kwargs["prompt_cache_key"] = (
+                "duh-"
+                + hashlib.sha256(
+                    json.dumps(prefix, sort_keys=True).encode()
+                ).hexdigest()[:48]
+            )
+
+        client = (
+            self._client.with_options(max_retries=0)
+            if budgeted_call.get()
+            else self._client
+        )
         start = time.monotonic()
         try:
-            response = await self._client.chat.completions.create(**kwargs)
+            response = await client.chat.completions.create(**kwargs)
         except openai.APIError as e:
             # Self-heal: a model that newly rejects temperature -> record it and
             # retry once without it (handles models not yet in the catalog set).
@@ -223,7 +405,7 @@ class OpenAIProvider:
                 record_no_temperature(model_id)
                 kwargs.pop("temperature", None)
                 try:
-                    response = await self._client.chat.completions.create(**kwargs)
+                    response = await client.chat.completions.create(**kwargs)
                 except openai.APIError as retry_exc:
                     raise _map_error(retry_exc) from retry_exc
             else:
@@ -260,9 +442,16 @@ class OpenAIProvider:
             finish_reason = "stop"
 
         if response.usage:
+            details = response.usage.prompt_tokens_details
+            cached = getattr(details, "cached_tokens", 0) if details is not None else 0
+            writes = (
+                getattr(details, "cache_write_tokens", 0) if details is not None else 0
+            )
             usage = TokenUsage(
                 input_tokens=response.usage.prompt_tokens,
                 output_tokens=response.usage.completion_tokens,
+                cache_read_tokens=0 if cached is None else cached,
+                cache_write_tokens=0 if writes is None else writes,
             )
         else:
             usage = TokenUsage(input_tokens=0, output_tokens=0)
@@ -289,6 +478,8 @@ class OpenAIProvider:
         temperature: float = 0.7,
         stop_sequences: list[str] | None = None,
     ) -> AsyncIterator[StreamChunk]:
+        if self._local_models:
+            raise ConfigError("Local-only mode uses bounded non-streaming requests")
         api_messages = _build_messages(messages)
 
         kwargs: dict[str, Any] = {
@@ -300,7 +491,7 @@ class OpenAIProvider:
         if not omit_temperature(model_id, _NO_TEMPERATURE_MODELS):
             kwargs["temperature"] = temperature
         if model_id in _REASONING_EFFORT_MODELS:
-            kwargs["reasoning_effort"] = "high"
+            kwargs["reasoning_effort"] = "medium" if budgeted_call.get() else "high"
         if stop_sequences:
             kwargs["stop"] = stop_sequences
 
@@ -328,7 +519,162 @@ class OpenAIProvider:
         except openai.APIError as e:
             raise _map_error(e) from e
 
+    def _record_local_response(self, name: str, value: object) -> None:
+        if self._local_response_directory is None:
+            return
+        target = self._local_response_directory / (name + ".json")
+        payload = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    async def _send_local(
+        self,
+        messages: list[dict[str, Any]],
+        model_id: str,
+        max_tokens: int,
+        temperature: float,
+        tools: list[dict[str, object]] | None,
+        response_format: str | dict[str, object] | None,
+        stop_sequences: list[str] | None,
+    ) -> ModelResponse:
+        info = self._resolve_model_info(model_id)
+        output = min(max_tokens, info.max_output_tokens)
+        # Byte accounting is deliberately conservative; fail before Ollama can
+        # silently truncate a research packet or allocate an unbounded context.
+        size = len(json.dumps(messages, ensure_ascii=False).encode())
+        size += len(json.dumps(tools or [], ensure_ascii=False).encode())
+        size += len(json.dumps(response_format or {}, ensure_ascii=False).encode())
+        if size + output + 512 > info.context_window:
+            self._record_local_response(
+                uuid.uuid4().hex + ".rejected",
+                {
+                    "model": model_id,
+                    "error_code": "local_context_limit",
+                    "input_bytes": size,
+                    "output_tokens": output,
+                    "context_tokens": info.context_window,
+                    "request_sent": False,
+                },
+            )
+            raise ConfigError(
+                "Local research context limit reached; shorten the source packet"
+            )
+        native_messages = _ollama_messages(messages)
+        body: dict[str, Any] = {
+            "model": model_id,
+            "messages": native_messages,
+            "stream": False,
+            "keep_alive": 0,
+            "options": {
+                "num_ctx": info.context_window,
+                "num_predict": output,
+                "temperature": temperature,
+            },
+        }
+        if model_id in self._local_thinking:
+            body["think"] = False
+        if response_format is not None:
+            body["format"] = response_format
+        if stop_sequences:
+            body["options"]["stop"] = stop_sequences
+        if tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t["name"],
+                        "description": t.get("description", ""),
+                        "parameters": t.get("parameters") or t.get("input_schema", {}),
+                    },
+                }
+                for t in tools
+            ]
+        call_id = uuid.uuid4().hex
+        self._record_local_response(
+            call_id + ".request", {"model": model_id, "request": body}
+        )
+        started = time.monotonic()
+        async with (
+            httpx.AsyncClient(trust_env=False, timeout=self.timeout_seconds) as client,
+            client.stream(
+                "POST", "http://127.0.0.1:11434/api/chat", json=body
+            ) as response,
+        ):
+            status = response.status_code
+            raw = bytearray()
+            async for chunk in response.aiter_bytes():
+                raw.extend(chunk)
+                if len(raw) > 4 * 1024**2:
+                    raise ConfigError("Local response exceeds its byte limit")
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            self._record_local_response(
+                call_id + ".response",
+                {"http_status": status, "raw_text": raw.decode(errors="replace")},
+            )
+            raise ConfigError(
+                "Local model returned an unreadable response. Its diagnostic is saved."
+            ) from None
+        self._record_local_response(
+            call_id + ".response",
+            {"model": model_id, "http_status": status, "response": result},
+        )
+        if not isinstance(result, dict):
+            raise ConfigError(
+                "Local model returned an unreadable response. Its diagnostic is saved."
+            )
+        if status != 200:
+            raise ConfigError(
+                f"Local model server rejected the request (HTTP {status}). "
+                "Its response is saved."
+            )
+        if result.get("done") is not True or result.get("done_reason") != "stop":
+            reason = result.get("done_reason")
+            if reason == "length":
+                raise ConfigError(
+                    f"Local model {model_id} reached its {output}-token response "
+                    "limit before finishing. The partial response is saved."
+                )
+            known = (
+                reason
+                if isinstance(reason, str)
+                and reason in {"load", "unload", "error", "stop"}
+                else "unknown"
+            )
+            raise ConfigError(
+                f"Local model {model_id} stopped before finishing "
+                f"(reason: {known}). The response is saved."
+            )
+        message = result["message"]
+        calls = [
+            ToolCallData(
+                id=f"local-{i}",
+                name=c["function"]["name"],
+                arguments=json.dumps(c["function"]["arguments"]),
+            )
+            for i, c in enumerate(message.get("tool_calls", []))
+        ]
+        usage = TokenUsage(
+            input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"]
+        )
+        usage.validate()
+        return ModelResponse(
+            content=message.get("content", ""),
+            model_info=info,
+            usage=usage,
+            finish_reason="tool_calls" if calls else "stop",
+            latency_ms=(time.monotonic() - started) * 1000,
+            raw_response=result,
+            tool_calls=calls or None,
+        )
+
     async def health_check(self) -> bool:
+        if self._local_models:
+            return bool(await self.list_models())
         try:
             await self._client.chat.completions.create(
                 model="gpt-5-mini",
@@ -341,6 +687,28 @@ class OpenAIProvider:
 
     def _resolve_model_info(self, model_id: str) -> ModelInfo:
         """Look up ModelInfo for a model_id, or create a generic one."""
+        if self._local_models:
+            if model_id not in self._local_models:
+                raise ConfigError("Model is outside the local allowlist")
+            return ModelInfo(
+                provider_id=self._provider_id,
+                model_id=model_id,
+                display_name=model_id,
+                capabilities=ModelCapability.SYSTEM_PROMPT
+                | ModelCapability.JSON_MODE
+                | (
+                    ModelCapability.TOOL_USE
+                    if model_id in self._local_tools
+                    else ModelCapability(0)
+                ),
+                context_window=65536,
+                # Reasoning can consume output even when think=False is requested.
+                # Leave room for the final answer without changing the 64K context.
+                max_output_tokens=16384,
+                input_cost_per_mtok=0,
+                output_cost_per_mtok=0,
+                is_local=True,
+            )
         for m in self._known_models:
             if m["model_id"] == model_id:
                 return ModelInfo(
@@ -352,6 +720,11 @@ class OpenAIProvider:
                     max_output_tokens=m["max_output_tokens"],
                     input_cost_per_mtok=m["input_cost_per_mtok"],
                     output_cost_per_mtok=m["output_cost_per_mtok"],
+                    pricing_known=self._catalog_pricing_qualified(),
+                    cached_input_cost_per_mtok=m.get("cached_input_cost_per_mtok"),
+                    long_context_threshold=m.get("long_context_threshold"),
+                    long_input_multiplier=m.get("long_input_multiplier", 1.0),
+                    long_output_multiplier=m.get("long_output_multiplier", 1.0),
                 )
         # Unknown model — return generic info
         return ModelInfo(
@@ -363,4 +736,5 @@ class OpenAIProvider:
             max_output_tokens=4096,
             input_cost_per_mtok=0.0,
             output_cost_per_mtok=0.0,
+            pricing_known=False,
         )

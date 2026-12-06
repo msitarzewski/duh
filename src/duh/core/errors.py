@@ -81,6 +81,15 @@ class CostLimitExceededError(ConsensusError):
         super().__init__(f"Cost limit ${limit:.2f} exceeded (current: ${current:.2f})")
 
 
+class TokenLimitExceededError(ConsensusError):
+    """The run cannot fit another request within its token allowance."""
+
+    def __init__(self, limit: int, current: int) -> None:
+        self.limit = limit
+        self.current = current
+        super().__init__(f"Token limit {limit:,} reached (required: {current:,})")
+
+
 # ─── Configuration Errors ─────────────────────────────────────
 
 

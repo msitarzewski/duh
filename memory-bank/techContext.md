@@ -1,5 +1,34 @@
 # Technical Context
 
+## Optional private search bridge and working context — 2026-11-12
+
+Optional `tools.web_search.backend = "mcp"` uses the consumer-owned private source-reader connection contract. The search tool transmits only its query and configured operation identifiers; provider credentials stay in the consumer. Owned private connection-file, symlink, fixed-loopback, bearer/MCP headers, no-proxy/no-redirect and response-size controls are shared with source reading. Explicit consumer admission policy is required; loopback does not establish free search. Missing private configuration refuses rather than silently switching providers. Defaults, paid reservations and provider guards are unchanged.
+
+The concrete search class explicitly declares its configured admission policy so the bounded registry exposes the tool. Regression tests execute actual bounded registration and calls. Structured JSON search leads and disabled/exhausted flags survive working-history compaction. Adaptive packing includes newest replies when necessary, retains informative whole paragraphs with stable source/passage references, deduplicates repeated quotes/leads and preserves local completion headroom before another batch fills context. Full raw source/tool/citation archives remain intact. Private numeric pre-send context-refusal diagnostics contain no prompt or credential content. No context/memory guard was expanded and no source-count quota was introduced.
+
+Final **1,741 unit tests**, 31 latest focused history tests, 97 context/provider tests and 128 adapter/registry tests passed; mypy on 65 files and scoped Ruff/format passed. Ten existing source/test paths changed, no new production file, dependency, database migration or authentication change. Existing unrelated dirty edits are preserved; no commit, push or publication.
+
+**Actual native-consumer qualification completed:** the local proposer, independent reviewer and reviser committed a sourced research result using the private search/read tools. The consumer automatically checked 12 saved documents and accepted ten relevant documents across six origins, including five primary sources, without manual source labels or scope waiver. All raw citations/evidence are retained. The consumer then completed its local writer, narration and export pipeline and displayed the book in its native Library. This establishes transport/context/consumer integration, not universal research, length or audio quality: the consumer explicitly retains a duration discrepancy and speech-review warnings. All model inference stayed local with zero paid model/API exposure and zero ChatGPT usage; search-plan usage is separately governed. Interrupted local token receipts remain unknown rather than erased. Broader factual/editorial/model/device acceptance is separate.
+
+## Budget-compatible automatic selection — 2026-11-06
+
+Automatic selection now uses the same active-budget eligibility policy as pre-send admission. Proposal, review, classification, refinement, synthesis, voting and memory-summary selectors omit native-search billing routes and unqualified pricing when their active budget cannot bound them. Public model discovery still returns the complete registered catalog. Explicit incompatible panel/proposer/reviewer selections fail before a proposal or sibling can incur cost; requests are never silently rerouted after an authentication failure.
+
+The dispatch guard remains authoritative and shares its reason function with selection. Existing reservation/settlement, unknown exposure, endpoint qualification and paid-tool controls remain unchanged. Six new offline regression cases reproduce the selection/admission mismatch, preserve unbounded and token-only behavior, keep discovery intact and prove explicit rejection before any call. Three existing mock-based suites now stub the new selection interface.
+
+Verification:1,865 backend tests passed;12opt-inloadtests excluded. Mypy checked65sourcefiles;Ruff and formatting passed. No dependency/schema/version change, frontend edit, key-value inspection, inference trial, deployment or publication. Prior uncommitted work is preserved through isolated before-image/hash guards. Live provider/billing and product quality remain separate acceptance work.
+
+Prior dated checkpoints below are historical.
+
+
+## Budget integration — 2026-11-05
+
+Implemented in an isolated copy after owner approval: atomic usage validation/settlement; distinct known, uncertain and total exposure across consensus, REST/WS/MCP, thread JSON, Python client and frontend; explicit free-or-rejected budgeted tool policy; truthful static health discovery. Unknown/overridden provider pricing is unqualified for bounded calls. Existing run-budget machinery and all unrelated working-tree changes are preserved. No schema migration, dependency/version change, provider call, credential-value inspection, deployment, commit or publication was performed by this batch.
+
+Verification before final provider-endpoint additions: 1,807 backend tests passed with 12 opt-in load tests excluded; 31 Python client tests and 211 frontend tests passed; mypy for 65 source files, Ruff, TypeScript and frontend build passed. Final adapter qualification results are recorded in the completion entry below. Public documentation contains only reusable source behavior and evidence; private consumer implementations and operational access details stay out of this repository's memory.
+
+Next: preserve source hash equivalence through guarded integration, then independently qualify provider pricing/billing assumptions and live production. Static health capabilities do not prove that an inference provider is configured or reachable. Prior modernization and release gates remain open.
+
 **Last Updated**: 2026-10-29
 
 ---
@@ -304,3 +333,22 @@ Record public interfaces, implementation patterns, verified checks, and remainin
 - Failure boundaries: awaited event-sink errors and thread-created callback errors abort execution. Iteration shutdown drains owned tasks; configured provider deadlines and fatal error propagation remain in effect.
 - Validation: 1,733 Python tests passed (12 load tests excluded), mypy for 65 source files, Ruff/formatting, and Docker smoke on Python 3.11 passed. Coverage was not remeasured; frontend source is unchanged by this batch.
 - Status: source `0a4dc9f` merged in PR #25; public CI passed and installed source hash/public exports were verified. See `tasks/2026-10/261029_shared-engine.md`.
+
+### Private MCP search qualification — 2026-11-12T18:57:34.855189+00:00 [IMPLEMENTED / TESTED; consumer live review in progress]
+
+The explicit private-search adapter now declares its own `budget_safe` policy on the concrete class. `ToolRegistry` deliberately rejects inherited declarations for subclasses that replace execution, so merely inheriting the source reader's property hid search from bounded requests. Tests now assert the actual registry definition and execute the adapter in a bounded context; defaults and unknown adapters remain denied. Structured `results` search replies now retain URLs/titles and search-disabled/limit/note state when compacted, matching the existing formatted-results behavior. Full tool replies/citations remain archived. No provider key is exposed or billing policy relaxed.
+
+Final backend unit suite: **1,738 passed** (17 warnings); 128 adapter/registry/augmentation tests and 28 focused history tests passed; mypy65 source files and Ruff passed. An authenticated native consumer has actually exposed both tools to local models, received configured search leads and saved material pages. Its independent source-quality and manuscript progression remain pending; do not imply end-to-end product acceptance from these transport checks. Eight existing source/test files changed across this integration, with source guards/backups and unrelated pre-existing edits preserved. No dependency/auth/database migration/publication.
+
+### Adaptive research context — 2026-11-12T19:10:46.148020+00:00 [IMPLEMENTED / TESTED; live qualification continues]
+
+The working-history budget now includes newest tool replies. When recent full source responses exceed the model context, use the existing whole-passage cards for those replies too; retain complete immutable source/tool receipts and citations. An exact saved consumer failure reproduced offline with HTTP disabled required68,367 units against65,536; the corrected packet required54,157 with all48messages retained. The local provider keeps its pre-send guard and writes a private numeric rejection record (model/code/input/output/context/request_sent=false), with no prompt or credentials. No context expansion, source edit or spending-policy bypass.
+
+Final1,739 unit tests passed (17 warnings),97 focused context/provider tests passed,mypy65/Ruff passed. Ten existing source/test paths changed cumulatively. The native consumer now also starts resumed investigations with verified saved pages, and its restarted model is actively retrieving distinct passages. Independent source/manuscript qualification is still pending. Preserve all unrelated pre-existing edits and paid behavior; no commit/push/dependency/auth/schema change.
+
+### Focused complete research passages — 2026-11-12T19:18:53.685124+00:00 [IMPLEMENTED / TESTED; native evidence check pending]
+
+Compacted source cards now select the supplied whole body passage most relevant to the read focus, rather than the first document-order block (often a title or PDF cover). Preserve exact paragraphs up to2400bytes, with stable source/passage provenance; repeated quotes point to earlier retained cards and repeated search leads do not consume working context again. Full raw tool/source/citation archives are unchanged. For local models, research preserves completion headroom and finishes a sourced pass with limitations before another tool batch fills context, following the existing cost-reservation closeout pattern. This does not approve evidence, waive independent review, impose a source-count quota or expand model memory.
+
+Latest1,741 unit/31 focused history tests,mypy65/Ruff passed. Exact actual52-message/31-tool replay preserved17 informative paragraph cards and9 duplicate references within context. Native consumer requests now visibly contain substantive paragraph cards. Its independent source/manuscript check remains pending. Existing ten upstream source/test paths only; unrelated dirty work/cost controls preserved. No provider/dependency/auth/schema/publication changes.
+

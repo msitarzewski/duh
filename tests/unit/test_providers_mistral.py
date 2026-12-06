@@ -59,6 +59,10 @@ def _make_response(
 def _make_client(response: Any = None) -> MagicMock:
     """Create a mocked Mistral client."""
     client = MagicMock()
+    client.sdk_configuration.get_server_details.return_value = (
+        "https://api.mistral.ai",
+        {},
+    )
     client.chat = MagicMock()
     client.chat.complete_async = AsyncMock(
         return_value=response or _make_response(),
@@ -397,3 +401,96 @@ class TestHealthCheck:
         )
         provider = MistralProvider(client=client)
         assert await provider.health_check() is False
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://proxy.example/",
+        "http://api.mistral.ai/",
+        "https://api.mistral.ai/v1/",
+        "https://api.mistral.ai.evil.example/",
+        "https://api.mistral.ai/?proxy=1",
+        None,
+    ],
+)
+async def test_bounded_manager_rejects_custom_and_unverifiable_mistral_routes(endpoint):
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    client.sdk_configuration.get_server_details.return_value = (endpoint, {})
+    provider = MistralProvider(client=client)
+    model = (await provider.list_models())[0]
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert model.pricing_known is False
+    with pytest.raises(ConfigError, match="known pricing"):
+        await manager.send(model.model_ref, [PromptMessage("user", "Q")], max_tokens=8)
+    client.chat.complete_async.assert_not_awaited()
+
+
+async def test_official_mistral_route_remains_qualified_offline():
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client(_make_response(completion_tokens=2))
+    provider = MistralProvider(client=client)
+    model = (await provider.list_models())[0]
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert model.pricing_known
+    result = await manager.send(
+        model.model_ref, [PromptMessage("user", "Q")], max_tokens=8
+    )
+    assert result.model_info.pricing_known
+    client.chat.complete_async.assert_awaited_once()
+
+
+async def test_actual_mistral_sdk_custom_server_metadata_is_rejected_before_transport():
+    from mistralai import Mistral
+
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    with Mistral(
+        api_key="synthetic-budget-test", server_url="https://proxy.example/"
+    ) as client:
+        client.chat.complete_async = AsyncMock()
+        provider = MistralProvider(client=client)
+        model = (await provider.list_models())[0]
+        manager = ProviderManager(cost_hard_limit=1)
+        await manager.register(provider)
+        with pytest.raises(ConfigError, match="known pricing"):
+            await manager.send(model.model_ref, [PromptMessage("user", "Q")])
+        client.chat.complete_async.assert_not_awaited()
+
+
+async def test_mistral_route_change_after_registration_is_rechecked():
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    provider = MistralProvider(client=client)
+    model = (await provider.list_models())[0]
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    client.sdk_configuration.get_server_details.return_value = (
+        "https://proxy.example/",
+        {},
+    )
+    with pytest.raises(ConfigError, match="catalog pricing"):
+        await manager.send(model.model_ref, [PromptMessage("user", "Q")])
+    client.chat.complete_async.assert_not_awaited()
+
+
+async def test_unbudgeted_mistral_proxy_remains_available_with_unqualified_prices():
+    client = _make_client()
+    client.sdk_configuration.get_server_details.return_value = (
+        "https://proxy.example/",
+        {},
+    )
+    provider = MistralProvider(client=client)
+    model = (await provider.list_models())[0]
+    result = await provider.send([PromptMessage("user", "Q")], model.model_id)
+    assert result.model_info.pricing_known is False
+    client.chat.complete_async.assert_awaited_once()

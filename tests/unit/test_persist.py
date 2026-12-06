@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -139,3 +140,43 @@ class TestPersistConsensusConvenience:
             assert thread.status == "complete"
             assert len(thread.turns) == 2
             assert thread.usage_json is not None and "9" in thread.usage_json
+
+
+async def test_interrupted_consensus_persists_nonfinal_receipt_without_completing(
+    monkeypatch,
+):
+    import json
+    from unittest.mock import AsyncMock
+
+    from duh.config.schema import DuhConfig
+    from duh.consensus import engine
+    from duh.core.errors import ProviderError
+    from duh.memory.persist import run_persisted_consensus
+    from duh.providers.base import PromptMessage
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    factory = await _make_factory()
+    manager = ProviderManager(cost_hard_limit=1)
+    provider = MockProvider(responses={"m": "answer"}, output_cost=1_000_000)
+    await manager.register(provider)
+    provider.send = AsyncMock(
+        side_effect=ProviderError("mock", "Synthetic uncertain call")
+    )
+
+    async def interrupted(*args, **kwargs):
+        await manager.send("mock:m", [PromptMessage("user", "Q")])
+
+    monkeypatch.setattr(engine, "run_consensus", interrupted)
+    with pytest.raises(ProviderError):
+        await run_persisted_consensus(
+            "Question", DuhConfig(), manager, db_factory=factory
+        )
+    async with factory() as session:
+        threads = await MemoryRepository(session).list_threads()
+        assert len(threads) == 1
+        assert threads[0].status == "active"
+        receipt = json.loads(threads[0].usage_json)
+        assert receipt["cost_usd"] == 0
+        assert receipt["uncertain_cost_usd"] == 1
+        assert receipt["usage_final"] is False

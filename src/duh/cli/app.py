@@ -142,7 +142,19 @@ async def _setup_providers(config: DuhConfig) -> ProviderManager:
     """Instantiate and register providers from config."""
     from duh.providers.manager import ProviderManager
 
-    pm = ProviderManager(cost_hard_limit=config.cost.hard_limit)
+    pm = ProviderManager(
+        cost_hard_limit=config.cost.hard_limit,
+        token_hard_limit=config.cost.token_hard_limit,
+        max_output_tokens=config.cost.max_output_tokens,
+        receipt_directory=config.cost.receipt_directory,
+    )
+
+    if config.local_only:
+        enabled = [p for p in config.providers.values() if p.enabled]
+        if not enabled or any(not p.local_only for p in enabled):
+            raise ValueError("Local-only mode forbids cloud providers")
+        if config.cost.token_hard_limit <= 0:
+            raise ValueError("Local-only mode requires a finite token limit")
 
     for name, prov_config in config.providers.items():
         if not prov_config.enabled:
@@ -160,7 +172,22 @@ async def _setup_providers(config: DuhConfig) -> ProviderManager:
         if prov_config.rate_limit > 0:
             pm.set_provider_rate_limit(name, prov_config.rate_limit)
 
-        if name == "anthropic":
+        if prov_config.local_only:
+            if not prov_config.models:
+                raise ValueError(
+                    "Local-only providers require an explicit model allowlist"
+                )
+            from duh.providers.openai import OpenAIProvider
+
+            local_prov = OpenAIProvider(
+                base_url=prov_config.base_url,
+                provider_id=name,
+                timeout_seconds=prov_config.timeout_seconds,
+                local_models=tuple(prov_config.models),
+                local_response_directory=prov_config.local_response_directory,
+            )
+            await pm.register(local_prov)  # type: ignore[arg-type]
+        elif name == "anthropic":
             from duh.providers.anthropic import AnthropicProvider
 
             anthropic_prov = AnthropicProvider(
@@ -223,12 +250,28 @@ def _setup_tools(config: DuhConfig) -> ToolRegistry | None:
 
     from duh.tools.registry import ToolRegistry
 
-    registry = ToolRegistry()
+    registry = ToolRegistry(
+        max_rounds=config.tools.max_rounds, research=config.tools.research
+    )
 
     # Web search tool (always available when tools enabled)
     from duh.tools.web_search import WebSearchTool
 
-    registry.register(WebSearchTool(config.tools.web_search))
+    if config.tools.web_search.backend == "mcp":
+        from duh.tools.web_search import MCPWebSearchTool
+
+        if (
+            not config.tools.web_search.mcp
+            or not config.tools.web_search.mcp.connection_file
+        ):
+            raise ValueError("MCP search requires an explicit private connection")
+        registry.register(MCPWebSearchTool(config.tools.web_search.mcp))
+    else:
+        registry.register(WebSearchTool(config.tools.web_search))
+    if config.tools.web_read.connection_file:
+        from duh.tools.web_search import MCPWebReadTool
+
+        registry.register(MCPWebReadTool(config.tools.web_read))
 
     # Filesystem access requires an explicitly configured sandbox.
     if config.tools.file_read_allowed_dir:
@@ -430,6 +473,18 @@ def cli(
 @cli.command()
 @click.argument("question")
 @click.option(
+    "--budget",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Maximum spend in USD for this run.",
+)
+@click.option(
+    "--token-budget",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Maximum combined input and output tokens for this run.",
+)
+@click.option(
     "--rounds",
     type=int,
     default=None,
@@ -476,6 +531,8 @@ def cli(
 def ask(
     ctx: click.Context,
     question: str,
+    budget: float | None,
+    token_budget: int | None,
     rounds: int | None,
     decompose: bool,
     protocol: str | None,
@@ -491,6 +548,11 @@ def ask(
     and produces a revised consensus decision.
     """
     config = _load_config(ctx.obj["config_path"])
+
+    if budget is not None:
+        config.cost.hard_limit = budget
+    if token_budget is not None:
+        config.cost.token_hard_limit = token_budget
 
     # Top-level options cascade into subcommand (subcommand wins)
     rounds = rounds or ctx.obj.get("rounds")

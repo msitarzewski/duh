@@ -600,7 +600,7 @@ async def test_voting_propagates_cost_limit():
     provider = ExpensiveProvider(
         provider_id="costly", responses={"m": "answer"}, input_cost=1000.0
     )
-    pm = await _make_pm(provider)
-    pm._cost_hard_limit = 0.01
+    pm = ProviderManager(cost_hard_limit=0.01)
+    await pm.register(provider)
     with pytest.raises(CostLimitExceededError):
         await run_voting("Q", pm)

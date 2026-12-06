@@ -83,20 +83,30 @@ async def run_persisted_consensus(
                 await persister.finalize(
                     overview=result.overview,
                     followups=list(result.followups) or None,
-                    usage={
-                        "input_tokens": result.usage.input_tokens,
-                        "output_tokens": result.usage.output_tokens,
-                        "cost_usd": result.usage.cost_usd,
-                    },
+                    usage=result.usage.to_wire(),
                 )
             except Exception:
                 logger.exception("Failed to finalize consensus thread")
         if emit is not None:
             await emit(event)
 
-    return await run_consensus(
-        question, config, pm, options=opts, tool_registry=tool_registry, emit=consume
-    )
+    with pm.usage_scope() as ledger:
+        try:
+            return await run_consensus(
+                question,
+                config,
+                pm,
+                options=opts,
+                tool_registry=tool_registry,
+                emit=consume,
+            )
+        except BaseException:
+            if persister is not None:
+                try:
+                    await persister.record_usage(ledger.snapshot().to_wire())
+                except Exception:
+                    logger.exception("Failed to preserve interrupted consensus usage")
+            raise
 
 
 def _citations_json(citations: object) -> str | None:
@@ -172,12 +182,22 @@ class IncrementalPersister:
             )
             await session.commit()
 
+    async def record_usage(self, usage: dict[str, int | float | bool]) -> None:
+        """Preserve an interrupted run receipt without marking it complete."""
+        if self.thread_id is None:
+            raise RuntimeError("record_usage called before start()")
+        async with self._db_factory() as session:
+            thread = await MemoryRepository(session).get_thread(self.thread_id)
+            if thread is not None:
+                thread.usage_json = json.dumps(usage)
+                await session.commit()
+
     async def finalize(
         self,
         *,
         overview: str | None = None,
         followups: list[str] | None = None,
-        usage: dict[str, float] | None = None,
+        usage: dict[str, int | float | bool] | None = None,
     ) -> None:
         """Mark the thread complete and attach overview/followups/usage."""
         if self.thread_id is None:
@@ -206,7 +226,7 @@ async def persist_consensus(
     *,
     overview: str | None = None,
     followups: list[str] | None = None,
-    usage: dict[str, float] | None = None,
+    usage: dict[str, int | float | bool] | None = None,
 ) -> str:
     """Persist a full round history at once and return the thread ID.
 

@@ -36,6 +36,7 @@ def _make_usage(prompt_tokens: int = 100, completion_tokens: int = 50) -> MagicM
     usage = MagicMock()
     usage.prompt_tokens = prompt_tokens
     usage.completion_tokens = completion_tokens
+    usage.prompt_tokens_details = None
     return usage
 
 
@@ -58,11 +59,13 @@ def _make_response(
 def _make_client(response: Any = None) -> MagicMock:
     """Create a mocked AsyncOpenAI client."""
     client = MagicMock(spec=openai.AsyncOpenAI)
+    client.base_url = "https://api.openai.com/v1/"
     client.chat = MagicMock()
     client.chat.completions = MagicMock()
     client.chat.completions.create = AsyncMock(
         return_value=response or _make_response(),
     )
+    client.with_options.return_value = client
     return client
 
 
@@ -486,6 +489,7 @@ class TestCustomProviderId:
         assert provider.provider_id == "mystery"
         # No catalog for "mystery" -> falls back to openai's known models.
         assert provider._known_models is not None
+        assert provider._resolve_model_info("gpt-5.2").pricing_known is False
 
 
 # ─── Temperature self-heal (cross-provider safety net) ────────
@@ -562,3 +566,423 @@ async def test_extracts_url_citation_annotations():
     assert result.citations is not None
     assert result.citations[0].url == "https://example.com/source"
     assert result.citations[0].title == "Source"
+
+
+async def test_budgeted_calls_disable_sdk_retries():
+    from duh.providers.base import budgeted_call
+
+    client = _make_client()
+    client.with_options.return_value = client
+    provider = OpenAIProvider(client=client)
+    token = budgeted_call.set(True)
+    try:
+        await provider.send([PromptMessage("user", "Q")], "gpt-5.2")
+    finally:
+        budgeted_call.reset(token)
+    client.with_options.assert_called_once_with(max_retries=0)
+
+
+@pytest.mark.parametrize(
+    "provider_id,endpoint,model",
+    [
+        ("mystery", "https://api.openai.com/v1/", "gpt-5.2"),
+        ("mystery", "https://proxy.example/v1/", "gpt-5.2"),
+        ("openai", "https://proxy.example/v1/", "gpt-5.2"),
+        ("openai", "http://api.openai.com/v1/", "gpt-5.2"),
+        ("openai", "https://api.openai.com/v1/proxy/", "gpt-5.2"),
+        ("openai", "https://api.openai.com.evil.example/v1/", "gpt-5.2"),
+        ("openai", "https://api.openai.com/v1/?route=proxy", "gpt-5.2"),
+        ("openai", "https://api.openai.com/v1/#alias", "gpt-5.2"),
+        (
+            "cloudflare",
+            "https://proxy.example/client/v4/accounts/account/ai/v1",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        ),
+        (
+            "cloudflare",
+            "https://api.openai.com/v1/",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        ),
+        (
+            "cloudflare",
+            "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/extra",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        ),
+    ],
+)
+async def test_bounded_manager_rejects_unqualified_catalog_endpoints_before_transport(
+    provider_id, endpoint, model
+):
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    client.base_url = endpoint
+    provider = OpenAIProvider(client=client, provider_id=provider_id)
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert manager.get_model_info(f"{provider_id}:{model}").pricing_known is False
+    with pytest.raises(ConfigError, match="known pricing"):
+        await manager.send(
+            f"{provider_id}:{model}", [PromptMessage("user", "Q")], max_tokens=8
+        )
+    client.chat.completions.create.assert_not_awaited()
+    client.with_options.assert_not_called()
+    assert manager.usage_snapshot.exposure_cost_usd == 0
+
+
+@pytest.mark.parametrize(
+    "provider_id,endpoint,model",
+    [
+        ("openai", "https://api.openai.com/v1/", "gpt-5.2"),
+        ("openai", "https://api.openai.com:443/v1", "gpt-5.2"),
+        (
+            "cloudflare",
+            "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/",
+            "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        ),
+    ],
+)
+async def test_bounded_manager_accepts_official_catalog_endpoints_offline(
+    provider_id, endpoint, model
+):
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client(_make_response(completion_tokens=2))
+    client.base_url = endpoint
+    provider = OpenAIProvider(client=client, provider_id=provider_id)
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert manager.get_model_info(f"{provider_id}:{model}").pricing_known
+    result = await manager.send(
+        f"{provider_id}:{model}", [PromptMessage("user", "Q")], max_tokens=8
+    )
+    assert result.model_info.pricing_known
+    client.chat.completions.create.assert_awaited_once()
+    assert manager.usage_snapshot.usage_final is True
+
+
+async def test_sdk_effective_override_is_unqualified_even_without_explicit_base_url(
+    monkeypatch,
+):
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example/v1/")
+    provider = OpenAIProvider(api_key="synthetic-budget-test")
+    provider._client.chat.completions.create = AsyncMock()
+    try:
+        manager = ProviderManager(cost_hard_limit=1)
+        await manager.register(provider)
+        assert not manager.get_model_info("openai:gpt-5.2").pricing_known
+        with pytest.raises(ConfigError, match="known pricing"):
+            await manager.send("openai:gpt-5.2", [PromptMessage("user", "Q")])
+        provider._client.chat.completions.create.assert_not_awaited()
+    finally:
+        await provider._client.close()
+
+
+async def test_endpoint_change_after_registration_cannot_bypass_bounded_pricing():
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    provider = OpenAIProvider(client=client)
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert manager.get_model_info("openai:gpt-5.2").pricing_known
+    client.base_url = "https://proxy.example/v1/"
+    with pytest.raises(ConfigError, match="catalog pricing"):
+        await manager.send("openai:gpt-5.2", [PromptMessage("user", "Q")])
+    client.chat.completions.create.assert_not_awaited()
+
+
+async def test_unbudgeted_compatibility_catalog_and_transport_remain_available():
+    client = _make_client()
+    client.base_url = "https://proxy.example/v1/"
+    provider = OpenAIProvider(client=client, provider_id="mystery")
+    response = await provider.send([PromptMessage("user", "Q")], "gpt-5.2")
+    assert response.content == "Hello world"
+    assert response.model_info.pricing_known is False
+    client.chat.completions.create.assert_awaited_once()
+
+
+class TestLocalOnlyOllama:
+    def provider(self) -> OpenAIProvider:
+        return OpenAIProvider(
+            base_url="http://127.0.0.1:11434/v1",
+            provider_id="ollama",
+            local_models=("local-a", "local-b"),
+        )
+
+    def test_rejects_external_or_ambiguous_endpoint(self) -> None:
+        from duh.core.errors import ConfigError
+
+        for url in (
+            "https://api.openai.com/v1",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:11434/v1?x=1",
+        ):
+            with pytest.raises(ConfigError):
+                OpenAIProvider(base_url=url, local_models=("local-a",))
+        with pytest.raises(ConfigError):
+            OpenAIProvider(
+                base_url="http://127.0.0.1:11434/v1", local_models=("gpt-cloud",)
+            )
+
+    def test_local_identity_zero_price_and_no_cloud_fallback(self) -> None:
+        from duh.core.errors import ConfigError
+
+        provider = self.provider()
+        info = provider._resolve_model_info("local-a")
+        assert info.is_local and info.pricing_known
+        assert info.input_cost_per_mtok == info.output_cost_per_mtok == 0
+        assert info.context_window == 65536
+        with pytest.raises(ConfigError):
+            provider._resolve_model_info("gpt-5")
+
+    async def test_context_overflow_rejected_before_http(self, tmp_path: Any) -> None:
+        import json
+
+        from duh.core.errors import ConfigError
+
+        directory = tmp_path / "responses"
+        provider = OpenAIProvider(
+            base_url="http://127.0.0.1:11434/v1",
+            provider_id="ollama",
+            local_models=("local-a",),
+            local_response_directory=str(directory),
+        )
+        with pytest.raises(ConfigError, match="context limit"):
+            await provider.send(
+                [PromptMessage(role="user", content="private-input" * 7000)], "local-a"
+            )
+        records = list(directory.glob("*.rejected.json"))
+        assert len(records) == 1
+        record = json.loads(records[0].read_text())
+        assert record["error_code"] == "local_context_limit"
+        assert record["request_sent"] is False
+        assert record["input_bytes"] > record["context_tokens"]
+        assert "private-input" not in records[0].read_text()
+
+    async def test_native_web_search_rejected(self) -> None:
+        from duh.core.errors import ConfigError
+
+        with pytest.raises(ConfigError, match="hosted native search"):
+            await self.provider().send(
+                [PromptMessage(role="user", content="question")],
+                "local-a",
+                web_search=True,
+            )
+
+    async def test_local_http_never_sends_authorization_and_bounds_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        real_client = httpx.AsyncClient
+        requests: list[httpx.Request] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            import json
+
+            requests.append(request)
+            body = json.loads(request.content)
+            assert body["keep_alive"] == 0
+            assert body["format"] == "json"
+            assert body["options"]["stop"] == ["END"]
+            assert body["options"]["num_ctx"] == 65536
+            assert body["options"]["num_predict"] == 16384
+            return httpx.Response(
+                200,
+                json={
+                    "done": True,
+                    "done_reason": "stop",
+                    "message": {"content": "Local answer"},
+                    "prompt_eval_count": 100,
+                    "eval_count": 20,
+                },
+            )
+
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda **kwargs: real_client(
+                transport=httpx.MockTransport(respond), **kwargs
+            ),
+        )
+        response = await self.provider().send(
+            [PromptMessage(role="user", content="Question")],
+            "local-a",
+            max_tokens=20000,
+            response_format="json",
+            stop_sequences=["END"],
+        )
+        assert response.content == "Local answer" and response.model_info.is_local
+        assert response.usage.total_tokens == 120
+        assert all(
+            r.url.host == "127.0.0.1" and "authorization" not in r.headers
+            for r in requests
+        )
+
+    async def test_reasoning_uses_allowance_without_becoming_visible_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        import httpx
+
+        real_client = httpx.AsyncClient
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            assert body["options"]["num_predict"] == 16384
+            return httpx.Response(
+                200,
+                json={
+                    "done": True,
+                    "done_reason": "stop",
+                    "message": {
+                        "thinking": "Private reasoning " * 2000,
+                        "content": "A complete independent review.",
+                    },
+                    "prompt_eval_count": 5805,
+                    "eval_count": 10000,
+                },
+            )
+
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda **kwargs: real_client(
+                transport=httpx.MockTransport(respond), **kwargs
+            ),
+        )
+        response = await self.provider().send(
+            [PromptMessage(role="user", content="Review this proposal")],
+            "local-a",
+            max_tokens=20000,
+        )
+        assert response.content == "A complete independent review."
+        assert response.usage.output_tokens == 10000
+        assert response.usage.total_tokens == 15805
+        assert response.finish_reason == "stop"
+
+    async def test_setup_local_policy_rejects_cloud_configuration(self) -> None:
+        from duh.cli.app import _setup_providers
+        from duh.config.schema import DuhConfig
+
+        config = DuhConfig(local_only=True)
+        config.cost.token_hard_limit = 120000
+        with pytest.raises(ValueError, match="cloud providers"):
+            await _setup_providers(config)
+
+
+class TestLocalResponseJournal:
+    async def test_unfinished_response_is_saved_with_private_permissions(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+        import stat
+
+        import httpx
+
+        from duh.core.errors import ConfigError
+
+        directory = tmp_path / "responses"
+        provider = OpenAIProvider(
+            base_url="http://127.0.0.1:11434/v1",
+            provider_id="ollama",
+            local_models=("local-a",),
+            local_response_directory=str(directory),
+        )
+        real_client = httpx.AsyncClient
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            assert body["options"]["num_predict"] == 16384
+            assert "authorization" not in request.headers
+            return httpx.Response(
+                200,
+                json={
+                    "model": "local-a",
+                    "done": True,
+                    "done_reason": "length",
+                    "message": {
+                        "content": "Partial review",
+                        "thinking": "Partial thought",
+                    },
+                    "prompt_eval_count": 200,
+                    "eval_count": 16384,
+                },
+            )
+
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda **kwargs: real_client(
+                transport=httpx.MockTransport(respond), **kwargs
+            ),
+        )
+        with pytest.raises(ConfigError, match="16384-token response limit"):
+            await provider.send(
+                [PromptMessage(role="user", content="Review the sources")],
+                "local-a",
+                max_tokens=20000,
+            )
+        records = list(directory.glob("*.response.json"))
+        assert len(records) == 1 and len(list(directory.glob("*.request.json"))) == 1
+        saved = json.loads(records[0].read_text())
+        assert saved["response"]["done_reason"] == "length"
+        assert saved["response"]["message"]["content"] == "Partial review"
+        assert saved["response"]["eval_count"] == 16384
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        assert stat.S_IMODE(records[0].stat().st_mode) == 0o600
+
+    def test_cloud_provider_cannot_enable_local_journal(self, tmp_path: Any) -> None:
+        from duh.core.errors import ConfigError
+
+        with pytest.raises(ConfigError, match="private absolute directory"):
+            OpenAIProvider(local_response_directory=str(tmp_path / "responses"))
+
+
+def test_native_tool_messages_follow_ollama_wire_and_keep_budget_arguments() -> None:
+    from duh.providers.base import PromptMessage, ToolCallData
+    from duh.providers.manager import ProviderManager
+    from duh.providers.openai import _build_messages, _ollama_messages
+
+    messages = [
+        PromptMessage(role="user", content="Synthetic research"),
+        PromptMessage(
+            role="assistant",
+            content="",
+            tool_calls=(
+                ToolCallData(
+                    id="call-1",
+                    name="web_read",
+                    arguments='{"url":"https://example.org/evidence"}',
+                ),
+            ),
+        ),
+        PromptMessage(
+            role="tool", content="Synthetic source passage", tool_call_id="call-1"
+        ),
+    ]
+    standard = _build_messages(messages)
+    assert standard[1]["tool_calls"][0]["id"] == "call-1"
+    assert standard[2]["tool_call_id"] == "call-1"
+    native = _ollama_messages(standard)
+    assert native[1]["tool_calls"][0]["function"]["arguments"] == {
+        "url": "https://example.org/evidence"
+    }
+    assert native[2] == {
+        "role": "tool",
+        "tool_name": "web_read",
+        "content": "Synthetic source passage",
+    }
+    assert standard[2]["tool_call_id"] == "call-1"  # conversion must not mutate history
+    assert ProviderManager.estimate_input_tokens(
+        messages
+    ) > ProviderManager.estimate_input_tokens(
+        [PromptMessage(m.role, m.content) for m in messages]
+    )

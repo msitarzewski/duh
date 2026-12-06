@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from duh.providers.base import budgeted_call
 from duh.tools.base import ToolDefinition, ToolResult
 
 if TYPE_CHECKING:
@@ -21,7 +22,15 @@ class ToolRegistry:
     (for passing to provider APIs), and executing tool calls.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_rounds: int = 5, research: bool = False) -> None:
+        if (
+            isinstance(max_rounds, bool)
+            or not isinstance(max_rounds, int)
+            or max_rounds < 0
+        ):
+            raise ValueError("Tool round limit must be a non-negative integer")
+        self.max_rounds = max_rounds
+        self.research = research
         self._tools: dict[str, Tool] = {}
 
     def register(self, tool: Tool) -> None:
@@ -56,9 +65,25 @@ class ToolRegistry:
                 name=t.name,
                 description=t.description,
                 parameters_schema=t.parameters_schema,
+                budget_safe=self._budget_safe(t),
             )
             for t in self._tools.values()
         ]
+
+    @staticmethod
+    def _budget_safe(tool: Tool) -> bool:
+        from duh.tools.file_read import FileReadTool
+
+        # This built-in only reads bounded local bytes. Code execution is not
+        # implicitly safe: arbitrary Python may contact paid services itself.
+        if type(tool) is FileReadTool:
+            return True
+        # An unknown subclass must make its own declaration, rather than
+        # inheriting a free backend's policy after overriding its execution.
+        declared = "budget_safe" in type(tool).__dict__ or "budget_safe" in getattr(
+            tool, "__dict__", {}
+        )
+        return declared and getattr(tool, "budget_safe", False) is True
 
     async def execute(self, tool_call: ToolCall) -> ToolResult:
         """Execute a tool call and return the result.
@@ -74,7 +99,27 @@ class ToolRegistry:
                 content=f"Tool not found: {tool_call.name}",
                 is_error=True,
             )
+        if budgeted_call.get() and not self._budget_safe(tool):
+            return ToolResult(
+                tool_call_id=tool_call.id,
+                content=(
+                    f"Tool unavailable in a budgeted call: {tool_call.name}. "
+                    "Its backend has no accounted cost bound."
+                ),
+                is_error=True,
+            )
         try:
+            execute_result = getattr(tool, "execute_result", None)
+            if callable(execute_result):
+                result = await execute_result(**tool_call.arguments)
+                if not isinstance(result, ToolResult):
+                    raise TypeError("Invalid structured tool result")
+                return ToolResult(
+                    tool_call_id=tool_call.id,
+                    content=result.content,
+                    is_error=result.is_error,
+                    citations=result.citations,
+                )
             result = await tool.execute(**tool_call.arguments)
         except Exception as exc:
             return ToolResult(

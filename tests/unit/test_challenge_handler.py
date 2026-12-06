@@ -420,3 +420,77 @@ class TestChallengeEndToEnd:
         assert sm.can_transition(ConsensusState.REVISE)
         sm.transition(ConsensusState.REVISE)
         assert sm.state == ConsensusState.REVISE
+
+
+async def test_budgeted_challengers_skip_unbounded_search_before_any_request():
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    pm = ProviderManager()
+    providers = []
+    for name, cost in [
+        ("openai", 30),
+        ("anthropic", 25),
+        ("google", 12),
+        ("perplexity", 99),
+    ]:
+        provider = MockProvider(provider_id=name, responses={"model": "fixture"})
+        providers.append(provider)
+        await pm.register(provider)
+        pm._model_index[name + ":model"] = _make_model_info(name, "model", cost)
+    assert "perplexity:model" in select_challengers(pm, "openai:model")
+    with pm.usage_scope(budget=5):
+        assert select_challengers(pm, "openai:model") == [
+            "anthropic:model",
+            "google:model",
+        ]
+    assert all(not provider.call_log for provider in providers)
+
+
+async def test_parallel_research_reviews_leave_revision_allowance():
+    import asyncio
+
+    from duh.providers.manager import ProviderManager
+    from duh.tools.registry import ToolRegistry
+    from tests.fixtures.providers import MockProvider
+
+    provider = MockProvider(
+        responses={
+            "a": "Independent evidence review.",
+            "b": "Independent evidence review.",
+            "c": "Independent evidence review.",
+        },
+        input_cost=1,
+        output_cost=1000,
+    )
+    manager = ProviderManager(cost_hard_limit=3)
+    await manager.register(provider)
+    barrier = asyncio.Barrier(3)
+    original = provider.send
+
+    async def concurrent(*args, **kwargs):
+        await barrier.wait()
+        assert 3 - float(ledger.budget_cost + ledger.reserved_cost) >= 0.74, (
+            "Revision must retain a share even while every review is admitted"
+        )
+        assert kwargs["max_tokens"] < 750
+        return await original(*args, **kwargs)
+
+    provider.send = concurrent
+    ctx = _make_ctx()
+    ctx.state = ConsensusState.CHALLENGE
+    ctx.proposal = "A proposal grounded in the supplied source evidence."
+    ctx.proposal_model = "mock:proposer"
+    with manager.usage_scope() as ledger:
+        result = await asyncio.wait_for(
+            handle_challenge(
+                ctx,
+                manager,
+                ["mock:a", "mock:b", "mock:c"],
+                tool_registry=ToolRegistry(research=True),
+            ),
+            timeout=2,
+        )
+        assert len(result) == 3
+        assert ledger.reserved_cost == 0
+        assert ledger.cost_usd < 0.01

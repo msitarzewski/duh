@@ -273,7 +273,13 @@ class TestHealthEndpoint:
     def test_health_returns_ok(self, client: TestClient) -> None:
         resp = client.get("/api/health")
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+        assert resp.json()["status"] == "ok"
+        budgets = resp.json()["capabilities"]["budgets"]
+        assert budgets["scope"] == "run"
+        assert budgets["uncertain_cost_reporting"] is True
+        assert budgets["atomic_usage_settlement"] is True
+        assert budgets["tool_cost_policy"] == "priced_native_or_free"
+        assert budgets["native_search_policy"] == "gemini25-grounded-prompt-v1"
 
 
 # ── TestWebSocketConsensus ───────────────────────────────────────
@@ -516,7 +522,13 @@ class TestClientAgainstAPI:
     async def test_client_health(self, async_client: Any) -> None:
         resp = await async_client.get("/api/health")
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+        assert resp.json()["status"] == "ok"
+        budgets = resp.json()["capabilities"]["budgets"]
+        assert budgets["scope"] == "run"
+        assert budgets["uncertain_cost_reporting"] is True
+        assert budgets["atomic_usage_settlement"] is True
+        assert budgets["tool_cost_policy"] == "priced_native_or_free"
+        assert budgets["native_search_policy"] == "gemini25-grounded-prompt-v1"
 
     async def test_client_ask_via_transport(self, async_client: Any) -> None:
         resp = await async_client.post(

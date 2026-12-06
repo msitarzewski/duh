@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 import httpx
@@ -16,6 +16,8 @@ class AskResult:
     cost: float
     thread_id: str | None
     protocol_used: str
+    rigor: float = 0.0
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -24,6 +26,8 @@ class ThreadSummary:
     question: str
     status: str
     created_at: str
+    has_outcome: bool = False
+    outcome: str | None = None
 
 
 @dataclass
@@ -37,9 +41,18 @@ class RecallResult:
 class DuhAPIError(Exception):
     """Error from the duh API."""
 
-    def __init__(self, status_code: int, detail: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        code: str | None = None,
+        usage: dict[str, Any] | None = None,
+    ) -> None:
         self.status_code = status_code
         self.detail = detail
+        self.code = code
+        self.usage = usage
         super().__init__(f"HTTP {status_code}: {detail}")
 
 
@@ -96,11 +109,21 @@ class DuhClient:
 
     def _raise_for_status(self, response: httpx.Response) -> None:
         if response.status_code >= 400:
+            body: dict[str, Any] = {}
             try:
-                detail = response.json().get("detail", response.text)
+                parsed = response.json()
+                body = parsed if isinstance(parsed, dict) else {}
+                detail = body.get("detail", response.text)
             except Exception:
                 detail = response.text
-            raise DuhAPIError(response.status_code, detail)
+            raise DuhAPIError(
+                response.status_code,
+                str(detail),
+                code=body.get("code") if isinstance(body.get("code"), str) else None,
+                usage=body.get("usage")
+                if isinstance(body.get("usage"), dict)
+                else None,
+            )
 
     # -- Async methods ---------------------------------------------------------
 
@@ -112,6 +135,8 @@ class DuhClient:
         rounds: int = 3,
         decompose: bool = False,
         tools: bool = False,
+        budget: float | None = None,
+        token_budget: int | None = None,
     ) -> AskResult:
         resp = await self._async_client.post(
             "/api/ask",
@@ -121,6 +146,8 @@ class DuhClient:
                 "rounds": rounds,
                 "decompose": decompose,
                 "tools": tools,
+                **({"budget": budget} if budget is not None else {}),
+                **({"token_budget": token_budget} if token_budget is not None else {}),
             },
         )
         self._raise_for_status(resp)
@@ -145,9 +172,7 @@ class DuhClient:
         self._raise_for_status(resp)
         return cast("dict[str, Any]", resp.json())
 
-    async def recall(
-        self, query: str, *, limit: int = 10
-    ) -> list[RecallResult]:
+    async def recall(self, query: str, *, limit: int = 10) -> list[RecallResult]:
         resp = await self._async_client.get(
             "/api/recall", params={"query": query, "limit": limit}
         )
@@ -185,12 +210,20 @@ class DuhClient:
         except httpx.HTTPError:
             return False
 
+    async def capabilities(self) -> dict[str, Any]:
+        """Discover API capabilities; older servers return an empty mapping.
+
+        HTTP and connection failures propagate so callers can distinguish an
+        unavailable server from one that does not advertise capabilities.
+        """
+        resp = await self._async_client.get("/api/health")
+        self._raise_for_status(resp)
+        return cast("dict[str, Any]", resp.json().get("capabilities", {}))
+
     # -- Sync wrappers ---------------------------------------------------------
 
     def ask_sync(self, question: str, **kwargs: Any) -> AskResult:
-        resp = self._sync_client.post(
-            "/api/ask", json={"question": question, **kwargs}
-        )
+        resp = self._sync_client.post("/api/ask", json={"question": question, **kwargs})
         self._raise_for_status(resp)
         return AskResult(**resp.json())
 
@@ -200,9 +233,7 @@ class DuhClient:
         return [ThreadSummary(**t) for t in resp.json()["threads"]]
 
     def recall_sync(self, query: str, **kwargs: Any) -> list[RecallResult]:
-        resp = self._sync_client.get(
-            "/api/recall", params={"query": query, **kwargs}
-        )
+        resp = self._sync_client.get("/api/recall", params={"query": query, **kwargs})
         self._raise_for_status(resp)
         return [RecallResult(**r) for r in resp.json()["results"]]
 
@@ -217,3 +248,9 @@ class DuhClient:
             return resp.status_code == 200
         except httpx.HTTPError:
             return False
+
+    def capabilities_sync(self) -> dict[str, Any]:
+        """Synchronous capability discovery; absent metadata returns an empty map."""
+        resp = self._sync_client.get("/api/health")
+        self._raise_for_status(resp)
+        return cast("dict[str, Any]", resp.json().get("capabilities", {}))

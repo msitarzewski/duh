@@ -37,6 +37,7 @@ class FakeModelInfo:
     max_output_tokens: int
     input_cost_per_mtok: float
     output_cost_per_mtok: float
+    proposer_eligible: bool = True
 
 
 class FakeProviderManager:
@@ -48,9 +49,7 @@ class FakeProviderManager:
         return self._models
 
 
-async def _make_app(
-    *, provider_manager: object | None = None
-) -> FastAPI:
+async def _make_app(*, provider_manager: object | None = None) -> FastAPI:
     """Create a minimal FastAPI app with in-memory DB for testing."""
     engine = create_async_engine("sqlite+aiosqlite://")
 
@@ -206,12 +205,98 @@ class TestHealth:
         )
         client = DuhClient.__new__(DuhClient)
         client._base_url = "http://test"
-        client._sync_client = httpx.Client(
-            transport=transport, base_url="http://test"
-        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
 
         assert client.health_sync() is True
         client.close()
+
+
+class TestCapabilities:
+    @pytest.mark.parametrize(
+        "payload, expected",
+        [
+            ({"status": "ok"}, {}),
+            ({"status": "ok", "capabilities": {}}, {}),
+            (
+                {
+                    "status": "ok",
+                    "capabilities": {
+                        "budgets": {
+                            "usd": True,
+                            "total_tokens": True,
+                            "scope": "run",
+                            "preflight_reservations": True,
+                            "pricing_basis": "catalog",
+                        }
+                    },
+                },
+                {
+                    "budgets": {
+                        "usd": True,
+                        "total_tokens": True,
+                        "scope": "run",
+                        "preflight_reservations": True,
+                        "pricing_basis": "catalog",
+                    }
+                },
+            ),
+        ],
+    )
+    async def test_capabilities_and_existing_health_contract(self, payload, expected):
+        transport = _make_mock_transport({"GET /api/health": {"json": payload}})
+        client = DuhClient.__new__(DuhClient)
+        client._async_client = httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
+        try:
+            assert await client.capabilities() == expected
+            assert client.capabilities_sync() == expected
+            assert await client.health() is True
+            assert client.health_sync() is True
+        finally:
+            await client.aclose()
+            client.close()
+
+    async def test_server_failure_is_not_reported_as_missing_capabilities(self):
+        transport = _make_mock_transport(
+            {"GET /api/health": {"status_code": 503, "json": {"detail": "Unavailable"}}}
+        )
+        client = DuhClient.__new__(DuhClient)
+        client._async_client = httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
+        try:
+            with pytest.raises(DuhAPIError) as async_error:
+                await client.capabilities()
+            with pytest.raises(DuhAPIError) as sync_error:
+                client.capabilities_sync()
+            assert async_error.value.status_code == sync_error.value.status_code == 503
+            assert await client.health() is False
+            assert client.health_sync() is False
+        finally:
+            await client.aclose()
+            client.close()
+
+    async def test_connection_failures_propagate(self):
+        def unavailable(request):
+            raise httpx.ConnectError("refused", request=request)
+
+        transport = httpx.MockTransport(unavailable)
+        client = DuhClient.__new__(DuhClient)
+        client._async_client = httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
+        try:
+            with pytest.raises(httpx.ConnectError):
+                await client.capabilities()
+            with pytest.raises(httpx.ConnectError):
+                client.capabilities_sync()
+        finally:
+            await client.aclose()
+            client.close()
 
 
 # -- TestThreads ---------------------------------------------------------------
@@ -271,9 +356,7 @@ class TestThreads:
         )
         client = DuhClient.__new__(DuhClient)
         client._base_url = "http://test"
-        client._sync_client = httpx.Client(
-            transport=transport, base_url="http://test"
-        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
 
         result = client.threads_sync()
         assert len(result) == 1
@@ -287,9 +370,7 @@ class TestThreads:
 class TestRecall:
     async def test_recall_returns_results(self) -> None:
         app = await _make_app()
-        await _seed_thread_with_decision(
-            app, question="Best database for analytics?"
-        )
+        await _seed_thread_with_decision(app, question="Best database for analytics?")
 
         transport = httpx.ASGITransport(app=app)
         client = DuhClient.__new__(DuhClient)
@@ -337,9 +418,7 @@ class TestRecall:
         )
         client = DuhClient.__new__(DuhClient)
         client._base_url = "http://test"
-        client._sync_client = httpx.Client(
-            transport=transport, base_url="http://test"
-        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
 
         results = client.recall_sync("DB")
         assert len(results) == 1
@@ -401,9 +480,7 @@ class TestModels:
         )
         client = DuhClient.__new__(DuhClient)
         client._base_url = "http://test"
-        client._sync_client = httpx.Client(
-            transport=transport, base_url="http://test"
-        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
 
         result = client.models_sync()
         assert len(result) == 1
@@ -419,9 +496,7 @@ class TestCost:
         app = await _make_app()
         thread_id, _ = await _seed_thread_with_decision(app)
         turn_id = await _get_turn_id(app, thread_id)
-        await _seed_contribution(
-            app, turn_id, "openai:gpt-4o", cost_usd=0.01
-        )
+        await _seed_contribution(app, turn_id, "openai:gpt-4o", cost_usd=0.01)
 
         transport = httpx.ASGITransport(app=app)
         client = DuhClient.__new__(DuhClient)
@@ -524,9 +599,7 @@ class TestAPIError:
         )
         client = DuhClient.__new__(DuhClient)
         client._base_url = "http://test"
-        client._sync_client = httpx.Client(
-            transport=transport, base_url="http://test"
-        )
+        client._sync_client = httpx.Client(transport=transport, base_url="http://test")
 
         with pytest.raises(DuhAPIError) as exc_info:
             client.models_sync()
@@ -570,3 +643,84 @@ class TestClientInit:
     async def test_async_context_manager(self) -> None:
         async with DuhClient() as client:
             assert client._base_url == "http://localhost:8484"
+
+
+async def test_budget_limits_are_sent_to_the_server():
+    import json
+
+    captured = {}
+
+    def respond(request):
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "decision": "Answer",
+                "confidence": 1,
+                "dissent": None,
+                "cost": 0,
+                "thread_id": None,
+                "protocol_used": "consensus",
+            },
+        )
+
+    client = DuhClient(base_url="http://test")
+    await client._async_client.aclose()
+    client._async_client = httpx.AsyncClient(
+        base_url="http://test", transport=httpx.MockTransport(respond)
+    )
+    async with client:
+        await client.ask("Question", budget=5, token_budget=20000)
+    assert captured["budget"] == 5
+    assert captured["token_budget"] == 20000
+
+
+async def test_client_preserves_known_and_uncertain_error_receipt():
+    receipt = {
+        "cost_usd": 0.2,
+        "uncertain_cost_usd": 0.5,
+        "exposure_cost_usd": 0.7,
+        "usage_final": False,
+    }
+    client = DuhClient("http://test")
+    try:
+        response = httpx.Response(
+            402,
+            json={
+                "detail": "Budget exhausted",
+                "code": "budget_exhausted",
+                "usage": receipt,
+            },
+            request=httpx.Request("POST", "http://test/api/ask"),
+        )
+        with pytest.raises(DuhAPIError) as failure:
+            client._raise_for_status(response)
+        assert failure.value.code == "budget_exhausted"
+        assert failure.value.usage == receipt
+    finally:
+        await client.aclose()
+        client.close()
+
+
+def test_ask_result_accepts_the_complete_usage_receipt_and_legacy_fields():
+    from duh_client.client import AskResult
+
+    receipt = {
+        "cost_usd": 0.2,
+        "uncertain_cost_usd": 0.5,
+        "exposure_cost_usd": 0.7,
+        "usage_final": False,
+    }
+    result = AskResult(
+        decision="Decision",
+        confidence=0.8,
+        dissent=None,
+        cost=0.2,
+        thread_id=None,
+        protocol_used="consensus",
+        rigor=0.7,
+        usage=receipt,
+    )
+    assert result.cost == 0.2 and result.usage == receipt
+    legacy = AskResult("Decision", 0.8, None, 0.2, None, "consensus")
+    assert legacy.usage == {}

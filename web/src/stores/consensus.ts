@@ -123,6 +123,11 @@ export const useConsensusStore = create<ConsensusState>((set, get) => ({
   ...initialState,
 
   submitQuestion: async (question, rounds = 3, protocol = 'consensus', modelSelection?) => {
+    // Separate refinement requests cannot share the execution's ledger.
+    if (modelSelection?.budget !== undefined || modelSelection?.token_budget !== undefined) {
+      get().startConsensus(question, rounds, protocol, modelSelection)
+      return
+    }
     set({
       ...initialState,
       status: 'refining',
@@ -369,7 +374,12 @@ function handleEvent(
     }
 
     case 'error': {
-      set({ status: 'error', error: event.message })
+      set({
+        status: 'error',
+        error: event.message,
+        cost: event.usage?.cost_usd ?? state.cost,
+        usage: event.usage ?? state.usage,
+      })
       break
     }
   }

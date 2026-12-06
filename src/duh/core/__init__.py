@@ -13,6 +13,7 @@ from duh.core.errors import (
     ProviderRateLimitError,
     ProviderTimeoutError,
     StorageError,
+    TokenLimitExceededError,
 )
 from duh.core.retry import RetryConfig, is_retryable, retry_with_backoff
 
@@ -30,6 +31,7 @@ __all__ = [
     "ProviderTimeoutError",
     "RetryConfig",
     "StorageError",
+    "TokenLimitExceededError",
     "is_retryable",
     "retry_with_backoff",
 ]

@@ -7,22 +7,22 @@
 
 ## Install duh
 
+Install from the GitHub repository. The PyPI package named `duh` is unrelated to this project.
+
 === "uv (recommended)"
 
     ```bash
-    uv add duh
+    uv tool install git+https://github.com/msitarzewski/duh.git
     ```
 
-    Or install globally:
-
-    ```bash
-    uv tool install duh
-    ```
+    If `duh` is not on your PATH after installation, run `uv tool update-shell` and open a new terminal.
 
 === "pip"
 
+    In an activated virtual environment:
+
     ```bash
-    pip install duh
+    python -m pip install "git+https://github.com/msitarzewski/duh.git"
     ```
 
 === "Docker"
@@ -32,6 +32,9 @@
     ```bash
     docker compose run duh ask "your question"
     ```
+
+For use as a Python dependency, see [Library Usage](../python-api/library-usage.md).
+For the optional Node.js wrapper, see [like-duh](https://github.com/msitarzewski/duh/tree/main/npm/like-duh).
 
 ## Set API keys
 

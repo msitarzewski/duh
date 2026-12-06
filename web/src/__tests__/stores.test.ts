@@ -119,6 +119,19 @@ describe('useConsensusStore', () => {
     })
   })
 
+  it('preserves unresolved exposure when a budget error ends the run', () => {
+    useConsensusStore.getState().startConsensus('Budget question')
+    const wsInstance = vi.mocked(ConsensusWebSocket).mock.results.at(-1)!.value
+    const connection = wsInstance.connect.mock.calls.at(-1)![0]
+    const usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0.2,
+      uncertain_cost_usd: 0.5, exposure_cost_usd: 0.7, usage_final: false }
+    connection.onEvent({ type: 'error', code: 'budget_exhausted', message: 'Budget exhausted', usage })
+    const state = useConsensusStore.getState()
+    expect(state.status).toBe('error')
+    expect(state.cost).toBe(0.2)
+    expect(state.usage).toEqual(usage)
+  })
+
   it('falls back to null usage when complete event omits it', () => {
     useConsensusStore.getState().startConsensus('What is 2+2?')
     const wsInstance = vi.mocked(ConsensusWebSocket).mock.results[0]!.value
@@ -569,4 +582,9 @@ describe('useCalibrationStore', () => {
     expect(state.since).toBeNull()
     expect(state.until).toBeNull()
   })
+})
+
+it('starts budgeted questions directly without separate paid refinement', async () => {
+  await useConsensusStore.getState().submitQuestion('Question', 1, 'consensus', { budget: 5 })
+  expect(useConsensusStore.getState().status).toBe('connecting')
 })

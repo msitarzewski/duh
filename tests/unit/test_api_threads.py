@@ -306,6 +306,9 @@ class TestGetThread:
         assert usage["input_tokens"] == 4200
         assert usage["output_tokens"] == 1300
         assert usage["cost_usd"] == 0.1875
+        assert usage["uncertain_cost_usd"] is None
+        assert usage["exposure_cost_usd"] is None
+        assert usage["usage_final"] is None
 
     async def test_404_for_missing(self) -> None:
         """Returns 404 for non-existent thread ID."""
@@ -396,3 +399,28 @@ class TestPublishedThreadAccess:
             assert response.status_code == 200
             assert response.json()["question"] == "Published question"
         await app.state.engine.dispose()
+
+
+async def test_stored_uncertainty_survives_thread_detail_transport():
+    import json
+
+    app = await _make_app()
+    async with app.state.db_factory() as session:
+        thread = await MemoryRepository(session).create_thread("Partial accounting")
+        thread.usage_json = json.dumps(
+            {
+                "input_tokens": 100,
+                "output_tokens": 2,
+                "cost_usd": 0.2,
+                "uncertain_cost_usd": 0.5,
+                "exposure_cost_usd": 0.7,
+                "usage_final": False,
+            }
+        )
+        await session.commit()
+        tid = thread.id
+    usage = TestClient(app).get(f"/api/threads/{tid}").json()["usage"]
+    assert usage["cost_usd"] == 0.2
+    assert usage["uncertain_cost_usd"] == 0.5
+    assert usage["exposure_cost_usd"] == pytest.approx(0.7)
+    assert usage["usage_final"] is False

@@ -13,9 +13,51 @@ _START_TIME = time.monotonic()
 
 
 @router.get("/api/health")
-async def health() -> dict[str, str]:
-    """Basic health check -- always returns quickly."""
-    return {"status": "ok"}
+async def health(request: Request) -> dict[str, Any]:
+    """Liveness and static API capabilities, without database or provider calls."""
+    capabilities: dict[str, Any] = {}
+    if getattr(request.app.state, "include_engine_routes", False):
+        capabilities["research_stream"] = {"version": 1, "path": "/ws/ask"}
+        capabilities["budgets"] = {
+            "usd": True,
+            "total_tokens": True,
+            "scope": "run",
+            "preflight_reservations": True,
+            "pricing_basis": "catalog",
+            "uncertain_cost_reporting": True,
+            "atomic_usage_settlement": True,
+            "tool_cost_policy": "priced_native_or_free",
+            "native_search_policy": "gemini25-grounded-prompt-v1",
+        }
+    if getattr(getattr(request.app.state, "config", None), "local_only", False):
+        capabilities["local_only"] = {
+            "version": 3,
+            "response_journal": all(
+                p.local_response_directory
+                for p in request.app.state.config.providers.values()
+                if p.enabled
+            ),
+            "research_tools": {
+                "version": 1,
+                "guided": request.app.state.config.tools.research,
+                "max_rounds": request.app.state.config.tools.max_rounds,
+                "mcp_search": request.app.state.config.tools.web_search.backend
+                == "mcp",
+                "source_reader": bool(
+                    request.app.state.config.tools.web_read.connection_file
+                ),
+            },
+            "context_limit": 65536,
+            "max_output_tokens": request.app.state.config.cost.max_output_tokens,
+            "token_limit": request.app.state.config.cost.token_hard_limit,
+            "models": [
+                f"{name}:{model}"
+                for name, p in request.app.state.config.providers.items()
+                if p.enabled
+                for model in p.models
+            ],
+        }
+    return {"status": "ok", "capabilities": capabilities}
 
 
 @router.get("/api/health/detailed")

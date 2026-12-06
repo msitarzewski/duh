@@ -24,9 +24,10 @@ def _mock_pm(response_content: str) -> MagicMock:
     )
 
     pm = MagicMock()
-    pm.list_all_models.return_value = [model]
+    pm.list_selectable_models.return_value = [model]
     pm.get_provider.return_value = (provider, "cheap")
     pm.record_usage = MagicMock()
+    pm.send = provider.send
     return pm
 
 
@@ -66,7 +67,7 @@ class TestAnalyzeQuestion:
 
     async def test_no_models_returns_no_refinement(self) -> None:
         pm = MagicMock()
-        pm.list_all_models.return_value = []
+        pm.list_selectable_models.return_value = []
         result = await analyze_question("anything", pm)
         assert result["needs_refinement"] is False
 
@@ -113,7 +114,7 @@ class TestEnrichQuestion:
 
     async def test_no_models_returns_original(self) -> None:
         pm = MagicMock()
-        pm.list_all_models.return_value = []
+        pm.list_selectable_models.return_value = []
         result = await enrich_question("original?", [], pm)
         assert result == "original?"
 

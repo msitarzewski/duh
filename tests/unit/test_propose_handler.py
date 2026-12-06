@@ -374,3 +374,32 @@ class TestProposeEndToEnd:
         assert sm.can_transition(ConsensusState.CHALLENGE)
         sm.transition(ConsensusState.CHALLENGE)
         assert sm.state == ConsensusState.CHALLENGE
+
+
+async def test_budgeted_proposer_excludes_models_that_dispatch_cannot_admit():
+    from dataclasses import replace
+
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    pm = ProviderManager()
+    for name in ["safe", "search", "unpriced"]:
+        await pm.register(
+            MockProvider(provider_id=name, responses={"model": "fixture"})
+        )
+    pm._model_index["safe:model"] = _make_model_info("safe", "model", 10)
+    # The admission policy rejects native search model IDs even on a text host.
+    del pm._model_index["search:model"]
+    pm._model_index["search:model-search"] = _make_model_info(
+        "search", "model-search", 100
+    )
+    pm._model_index["unpriced:model"] = replace(
+        _make_model_info("unpriced", "model", 200), pricing_known=False
+    )
+    assert select_proposer(pm) == "unpriced:model"
+    with pm.usage_scope(budget=5):
+        assert select_proposer(pm) == "safe:model"
+        assert len(pm.list_all_models()) == 3, (
+            "Discovery must retain the complete catalog"
+        )
+    assert select_proposer(pm) == "unpriced:model"

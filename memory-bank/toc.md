@@ -1,5 +1,20 @@
 # Memory Bank — Table of Contents
 
+## Budget-compatible automatic selection — 2026-11-06
+
+Automatic selection now uses the same active-budget eligibility policy as pre-send admission. Proposal, review, classification, refinement, synthesis, voting and memory-summary selectors omit native-search billing routes and unqualified pricing when their active budget cannot bound them. Public model discovery still returns the complete registered catalog. Explicit incompatible panel/proposer/reviewer selections fail before a proposal or sibling can incur cost; requests are never silently rerouted after an authentication failure.
+
+The dispatch guard remains authoritative and shares its reason function with selection. Existing reservation/settlement, unknown exposure, endpoint qualification and paid-tool controls remain unchanged. Six new offline regression cases reproduce the selection/admission mismatch, preserve unbounded and token-only behavior, keep discovery intact and prove explicit rejection before any call. Three existing mock-based suites now stub the new selection interface.
+
+Verification:1,865 backend tests passed;12opt-inloadtests excluded. Mypy checked65sourcefiles;Ruff and formatting passed. No dependency/schema/version change, frontend edit, key-value inspection, inference trial, deployment or publication. Prior uncommitted work is preserved through isolated before-image/hash guards. Live provider/billing and product quality remain separate acceptance work.
+
+Prior dated checkpoints below are historical.
+
+
+## Latest continuation — 2026-11-05
+
+Read [active context](activeContext.md#budget-integration--2026-11-05), [cost management](../docs/concepts/cost-management.md#run-admission-and-unresolved-usage-2026-11-05), [API receipts](../docs/api-reference.md#budget-receipts) and the [dated continuation](tasks/2026-10/README.md#november-continuation--2026-11-05). Earlier rollout records below retain their original dates and acceptance scope.
+
 ## Core Files
 - [projectbrief.md](./projectbrief.md) — Vision, tenets, architecture, build sequence
 - [techContext.md](./techContext.md) — Tech stack decisions with rationale (Python, Docker, SQLAlchemy, frontend, tools, etc.)

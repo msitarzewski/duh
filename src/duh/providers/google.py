@@ -9,6 +9,7 @@ from google import genai
 from google.genai import errors as genai_errors
 
 from duh.core.errors import (
+    ConfigError,
     ModelNotFoundError,
     ProviderAuthError,
     ProviderOverloadedError,
@@ -22,6 +23,8 @@ from duh.providers.base import (
     StreamChunk,
     TokenUsage,
     ToolCallData,
+    budgeted_call,
+    official_endpoint_matches,
     with_deadline,
 )
 from duh.providers.catalog import MODEL_CATALOG, PROVIDER_CAPS
@@ -93,6 +96,18 @@ class GoogleProvider:
         """Whether this adapter can search natively for this model."""
         return True
 
+    def _catalog_pricing_qualified(self) -> bool:
+        """Gemini catalog rates do not qualify Vertex or custom SDK routes."""
+        try:
+            if self._client.vertexai is not False:
+                return False
+            endpoint = self._client._api_client._http_options.base_url
+            return official_endpoint_matches(
+                endpoint, "generativelanguage.googleapis.com", r"/?"
+            )
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     async def list_models(self) -> list[ModelInfo]:
         return [
             ModelInfo(
@@ -104,6 +119,7 @@ class GoogleProvider:
                 max_output_tokens=m["max_output_tokens"],
                 input_cost_per_mtok=m["input_cost_per_mtok"],
                 output_cost_per_mtok=m["output_cost_per_mtok"],
+                pricing_known=self._catalog_pricing_qualified(),
             )
             for m in _KNOWN_MODELS
         ]
@@ -121,6 +137,10 @@ class GoogleProvider:
         tools: list[dict[str, object]] | None = None,
         web_search: bool = False,
     ) -> ModelResponse:
+        if budgeted_call.get() and not self._catalog_pricing_qualified():
+            raise ConfigError(
+                "Budget enforcement requires catalog pricing for this provider endpoint"
+            )
         system, contents = _build_contents(messages)
 
         config_kwargs: dict[str, Any] = {
@@ -129,6 +149,10 @@ class GoogleProvider:
             "stop_sequences": stop_sequences or [],
             "system_instruction": system,
         }
+        if budgeted_call.get():
+            config_kwargs["http_options"] = genai.types.HttpOptions(
+                retry_options=genai.types.HttpRetryOptions(attempts=1)
+            )
         if response_format == "json":
             config_kwargs["response_mime_type"] = "application/json"
         elif isinstance(response_format, dict):
@@ -210,6 +234,7 @@ class GoogleProvider:
                                 Citation(
                                     url=uri,
                                     title=getattr(web, "title", None),
+                                    source_type="provider_grounding",
                                 )
                             )
 
@@ -218,10 +243,24 @@ class GoogleProvider:
         if response.usage_metadata:
             input_tokens = response.usage_metadata.prompt_token_count or 0
             output_tokens = response.usage_metadata.candidates_token_count or 0
+            output_tokens += response.usage_metadata.thoughts_token_count or 0
 
+        grounded = False
+        if web_search and response.candidates:
+            grounding = getattr(response.candidates[0], "grounding_metadata", None)
+            if grounding is not None:
+                queries = getattr(grounding, "web_search_queries", None)
+                grounded = bool(citations_data) or (
+                    isinstance(queries, list) and bool(queries)
+                )
         usage = TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            # Ignore account-wide free allowances: reserve/catalog-charge the
+            # published paid tier, including unsuccessful bookkeeping receipts.
+            search_cost_usd=0.035
+            if grounded and model_id in {"gemini-2.5-pro", "gemini-2.5-flash"}
+            else 0.0,
         )
         model_info = self._resolve_model_info(model_id)
 
@@ -265,7 +304,8 @@ class GoogleProvider:
                 if chunk.usage_metadata:
                     usage = TokenUsage(
                         input_tokens=chunk.usage_metadata.prompt_token_count or 0,
-                        output_tokens=chunk.usage_metadata.candidates_token_count or 0,
+                        output_tokens=(chunk.usage_metadata.candidates_token_count or 0)
+                        + (chunk.usage_metadata.thoughts_token_count or 0),
                     )
                 text = chunk.text or ""
                 if text:
@@ -300,6 +340,7 @@ class GoogleProvider:
                     max_output_tokens=m["max_output_tokens"],
                     input_cost_per_mtok=m["input_cost_per_mtok"],
                     output_cost_per_mtok=m["output_cost_per_mtok"],
+                    pricing_known=self._catalog_pricing_qualified(),
                 )
         return ModelInfo(
             provider_id=PROVIDER_ID,
@@ -310,4 +351,5 @@ class GoogleProvider:
             max_output_tokens=8192,
             input_cost_per_mtok=0.0,
             output_cost_per_mtok=0.0,
+            pricing_known=False,
         )

@@ -65,6 +65,8 @@ def _make_client(response: Any = None) -> MagicMock:
     """
     resp = response or _make_response()
     client = MagicMock(spec=anthropic.AsyncAnthropic)
+    client.base_url = "https://api.anthropic.com/"
+    client.with_options.return_value = client
     client.messages = MagicMock()
     client.messages.create = AsyncMock(return_value=resp)
 
@@ -446,3 +448,118 @@ async def test_unconstrained_json_request_fails_explicitly():
             response_format="json",
         )
     client.messages.stream.assert_not_called()
+
+
+async def test_budgeted_calls_disable_sdk_retries():
+    from duh.providers.base import budgeted_call
+
+    client = _make_client()
+    client.with_options.return_value = client
+    provider = AnthropicProvider(client=client)
+    token = budgeted_call.set(True)
+    try:
+        await provider.send([PromptMessage("user", "Q")], "claude-sonnet-4-6")
+    finally:
+        budgeted_call.reset(token)
+    client.with_options.assert_called_once_with(max_retries=0)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://proxy.example/",
+        "http://api.anthropic.com/",
+        "https://api.anthropic.com.evil.example/",
+        "https://api.anthropic.com/v1/",
+        "https://api.anthropic.com/?route=proxy",
+        "https://api.anthropic.com/#route",
+        "https://api.anthropic.com:8443/",
+    ],
+)
+async def test_bounded_manager_rejects_overridden_anthropic_endpoints(endpoint):
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    client.base_url = endpoint
+    provider = AnthropicProvider(client=client)
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert not manager.get_model_info("anthropic:claude-opus-4-6").pricing_known
+    with pytest.raises(ConfigError, match="known pricing"):
+        await manager.send(
+            "anthropic:claude-opus-4-6", [PromptMessage("user", "Q")], max_tokens=8
+        )
+    client.messages.stream.assert_not_called()
+    client.messages.create.assert_not_awaited()
+    client.with_options.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://api.anthropic.com",
+        "https://api.anthropic.com/",
+        "https://api.anthropic.com:443/",
+    ],
+)
+async def test_bounded_manager_accepts_official_anthropic_endpoint_offline(endpoint):
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client(_make_response(output_tokens=2))
+    client.base_url = endpoint
+    provider = AnthropicProvider(client=client)
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert manager.get_model_info("anthropic:claude-opus-4-6").pricing_known
+    result = await manager.send(
+        "anthropic:claude-opus-4-6", [PromptMessage("user", "Q")], max_tokens=8
+    )
+    assert result.model_info.pricing_known
+    client.messages.stream.assert_called_once()
+    assert manager.usage_snapshot.usage_final is True
+
+
+async def test_injected_anthropic_sdk_proxy_has_unqualified_pricing():
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = anthropic.AsyncAnthropic(
+        api_key="synthetic-budget-test", base_url="https://proxy.example/"
+    )
+    client.messages.stream = MagicMock()
+    try:
+        provider = AnthropicProvider(client=client)
+        manager = ProviderManager(cost_hard_limit=1)
+        await manager.register(provider)
+        with pytest.raises(ConfigError, match="known pricing"):
+            await manager.send(
+                "anthropic:claude-opus-4-6", [PromptMessage("user", "Q")]
+            )
+        client.messages.stream.assert_not_called()
+    finally:
+        await client.close()
+
+
+async def test_anthropic_endpoint_change_after_registration_is_rechecked():
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    provider = AnthropicProvider(client=client)
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    client.base_url = "https://proxy.example/"
+    with pytest.raises(ConfigError, match="catalog pricing"):
+        await manager.send("anthropic:claude-opus-4-6", [PromptMessage("user", "Q")])
+    client.messages.stream.assert_not_called()
+
+
+async def test_unbudgeted_anthropic_proxy_remains_available():
+    client = _make_client()
+    client.base_url = "https://proxy.example/"
+    response = await AnthropicProvider(client=client).send(
+        [PromptMessage("user", "Q")], "claude-opus-4-6"
+    )
+    assert response.model_info.pricing_known is False
+    client.messages.stream.assert_called_once()

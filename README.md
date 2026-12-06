@@ -34,14 +34,14 @@ duh runs anywhere in your stack:
 | **CLI** | `duh ask "question"` -- interactive consensus from the terminal |
 | **REST API** | `POST /api/ask` -- integrate into any application, any language |
 | **WebSocket** | Real-time streaming -- watch models debate live |
-| **Python client** | `pip install duh-client` -- async and sync wrappers |
+| **Python client** | [Python client guide](docs/python-client.md) -- async and sync wrappers |
 | **MCP server** | `duh mcp` -- AI agent integration via Model Context Protocol |
 | **Web UI** | `duh serve` -- consensus streaming, thread browser, 3D decision space |
 
 ## Quick start
 
 ```bash
-uv add duh
+uv tool install git+https://github.com/msitarzewski/duh.git
 export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...
 export GOOGLE_API_KEY=AIza...          # optional: Gemini models
@@ -49,7 +49,7 @@ export PERPLEXITY_API_KEY=pplx-...     # optional: Sonar models (challenger-only
 duh ask "What database should I use for a new SaaS product?"
 ```
 
-Or use a `.env` file (see `.env.example`).
+Or use a `.env` file (see `.env.example`). Install from this repository; the PyPI package named `duh` is unrelated. For the optional Node.js wrapper, see [like-duh](npm/like-duh/README.md).
 
 ## Features
 

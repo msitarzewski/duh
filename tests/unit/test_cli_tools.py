@@ -276,3 +276,51 @@ class TestAskAsyncToolWiring:
 
         call_kwargs = mock_consensus.call_args
         assert call_kwargs.kwargs.get("tool_registry") is None
+
+
+def test_setup_honors_research_and_tool_round_configuration() -> None:
+    from duh.config.schema import WebReadConfig
+
+    config = DuhConfig(
+        tools=ToolsConfig(
+            max_rounds=7,
+            research=True,
+            web_read=WebReadConfig(
+                connection_file="/private/tmp/synthetic-connection.json",
+                budget_safe=True,
+            ),
+        )
+    )
+    registry = _setup_tools(config)
+    assert registry is not None
+    assert registry.max_rounds == 7
+    assert registry.research is True
+    assert "web_read" in registry
+
+
+def test_setup_uses_explicit_private_search_and_never_silently_falls_back() -> None:
+    from duh.config.schema import WebReadConfig, WebSearchConfig
+    from duh.tools.web_search import MCPWebSearchTool
+
+    config = DuhConfig(
+        tools=ToolsConfig(
+            web_search=WebSearchConfig(
+                backend="mcp",
+                mcp=WebReadConfig(
+                    connection_file="/private/tmp/synthetic.json", budget_safe=True
+                ),
+            )
+        )
+    )
+    registry = _setup_tools(config)
+    assert registry is not None
+    assert isinstance(registry.get("web_search"), MCPWebSearchTool)
+    assert (
+        next(
+            tool for tool in registry.list_definitions() if tool.name == "web_search"
+        ).budget_safe
+        is True
+    )
+    config.tools.web_search.mcp = None
+    with pytest.raises(ValueError, match="private connection"):
+        _setup_tools(config)

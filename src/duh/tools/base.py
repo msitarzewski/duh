@@ -7,7 +7,10 @@ satisfy, plus data classes for tool calls, results, and definitions.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from duh.providers.base import Citation
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +20,9 @@ class ToolDefinition:
     name: str
     description: str
     parameters_schema: dict[str, Any]
+    # Registry-only policy metadata, never sent to the model. Unknown tools
+    # must opt in only when execution cannot incur unaccounted provider costs.
+    budget_safe: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +41,7 @@ class ToolResult:
     tool_call_id: str
     content: str
     is_error: bool = False
+    citations: tuple[Citation, ...] = ()
 
 
 @runtime_checkable

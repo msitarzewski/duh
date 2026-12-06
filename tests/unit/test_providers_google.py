@@ -57,11 +57,16 @@ def _make_response(
     resp.usage_metadata = MagicMock()
     resp.usage_metadata.prompt_token_count = prompt_tokens
     resp.usage_metadata.candidates_token_count = candidate_tokens
+    resp.usage_metadata.thoughts_token_count = 0
     return resp
 
 
 def _make_client(response: Any = None) -> MagicMock:
     client = MagicMock()
+    client.vertexai = False
+    client._api_client._http_options.base_url = (
+        "https://generativelanguage.googleapis.com/"
+    )
     if response is None:
         response = _make_response()
     client.aio.models.generate_content = AsyncMock(return_value=response)
@@ -212,6 +217,7 @@ async def test_stream_basic():
     chunk2.usage_metadata = MagicMock()
     chunk2.usage_metadata.prompt_token_count = 10
     chunk2.usage_metadata.candidates_token_count = 5
+    chunk2.usage_metadata.thoughts_token_count = 0
 
     async def mock_stream(*args: Any, **kwargs: Any) -> Any:
         for c in [chunk1, chunk2]:
@@ -326,3 +332,119 @@ def test_resolve_unknown_model():
     info = prov._resolve_model_info("gemini-unknown-99")
     assert info.display_name == "Gemini (gemini-unknown-99)"
     assert info.input_cost_per_mtok == 0.0
+
+
+async def test_budgeted_calls_disable_retries_and_include_thinking_tokens():
+    from duh.providers.base import budgeted_call
+
+    response = _make_response(candidate_tokens=20)
+    response.usage_metadata.thoughts_token_count = 30
+    client = _make_client(response)
+    provider = GoogleProvider(client=client)
+    token = budgeted_call.set(True)
+    try:
+        result = await provider.send([PromptMessage("user", "Q")], "gemini-2.5-flash")
+    finally:
+        budgeted_call.reset(token)
+    assert result.usage.output_tokens == 50
+    config = client.aio.models.generate_content.call_args.kwargs["config"]
+    assert config.http_options.retry_options.attempts == 1
+
+
+@pytest.mark.parametrize(
+    "endpoint,vertexai",
+    [
+        ("https://proxy.example/", False),
+        ("http://generativelanguage.googleapis.com/", False),
+        ("https://generativelanguage.googleapis.com/v1beta/", False),
+        ("https://generativelanguage.googleapis.com.evil.example/", False),
+        ("https://generativelanguage.googleapis.com/?proxy=1", False),
+        ("https://generativelanguage.googleapis.com/", True),
+        ("https://generativelanguage.googleapis.com/", None),
+        (None, False),
+    ],
+)
+async def test_bounded_manager_rejects_custom_vertex_and_unverifiable_google_routing(
+    endpoint, vertexai
+):
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    client.vertexai = vertexai
+    client._api_client._http_options.base_url = endpoint
+    provider = GoogleProvider(client=client)
+    model = (await provider.list_models())[0]
+    assert model.pricing_known is False
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    with pytest.raises(ConfigError, match="known pricing"):
+        await manager.send(model.model_ref, [PromptMessage("user", "Q")], max_tokens=8)
+    client.aio.models.generate_content.assert_not_awaited()
+
+
+async def test_official_google_routing_remains_qualified_offline():
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client(_make_response(candidate_tokens=2))
+    provider = GoogleProvider(client=client)
+    model = (await provider.list_models())[0]
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    assert model.pricing_known
+    result = await manager.send(
+        model.model_ref, [PromptMessage("user", "Q")], max_tokens=8
+    )
+    assert result.model_info.pricing_known
+    client.aio.models.generate_content.assert_awaited_once()
+
+
+async def test_google_sdk_proxy_metadata_is_rejected_before_transport():
+    from google import genai
+
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = genai.Client(
+        api_key="synthetic-budget-test",
+        vertexai=False,
+        http_options={"base_url": "https://proxy.example/"},
+    )
+    client.aio.models.generate_content = AsyncMock()
+    try:
+        provider = GoogleProvider(client=client)
+        model = (await provider.list_models())[0]
+        manager = ProviderManager(cost_hard_limit=1)
+        await manager.register(provider)
+        with pytest.raises(ConfigError, match="known pricing"):
+            await manager.send(model.model_ref, [PromptMessage("user", "Q")])
+        client.aio.models.generate_content.assert_not_awaited()
+    finally:
+        await client.aio.aclose()
+        client.close()
+
+
+async def test_google_endpoint_change_after_registration_is_rechecked():
+    from duh.core.errors import ConfigError
+    from duh.providers.manager import ProviderManager
+
+    client = _make_client()
+    provider = GoogleProvider(client=client)
+    model = (await provider.list_models())[0]
+    manager = ProviderManager(cost_hard_limit=1)
+    await manager.register(provider)
+    client._api_client._http_options.base_url = "https://proxy.example/"
+    with pytest.raises(ConfigError, match="catalog pricing"):
+        await manager.send(model.model_ref, [PromptMessage("user", "Q")])
+    client.aio.models.generate_content.assert_not_awaited()
+
+
+async def test_unbudgeted_google_proxy_remains_available():
+    client = _make_client()
+    client.vertexai = True
+    client._api_client._http_options.base_url = "https://proxy.example/"
+    provider = GoogleProvider(client=client)
+    model = (await provider.list_models())[0]
+    result = await provider.send([PromptMessage("user", "Q")], model.model_id)
+    assert result.model_info.pricing_known is False
+    client.aio.models.generate_content.assert_awaited_once()

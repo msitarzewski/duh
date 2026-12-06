@@ -695,3 +695,23 @@ class TestSetupProvidersCloudflare:
         models = pm.list_all_models()
         cf = [m for m in models if m.provider_id == "cloudflare"]
         assert any(m.model_id == "@cf/deepseek-ai/deepseek-v4.1-flash-1017" for m in cf)
+
+
+def test_budget_flags_configure_the_execution(runner, monkeypatch):
+    from duh.cli import app
+    from duh.config.schema import DuhConfig
+
+    captured = {}
+
+    async def execute(question, config, **kwargs):
+        captured["dollars"] = config.cost.hard_limit
+        captured["tokens"] = config.cost.token_hard_limit
+        return ("Answer", 1.0, 1.0, None, 0.0, None, [], [])
+
+    monkeypatch.setattr(app, "_load_config", lambda path: DuhConfig())
+    monkeypatch.setattr(app, "_ask_async", execute)
+    result = runner.invoke(
+        cli, ["ask", "Question", "--budget", "5", "--token-budget", "20000"]
+    )
+    assert result.exit_code == 0, result.output
+    assert captured == {"dollars": 5, "tokens": 20000}
