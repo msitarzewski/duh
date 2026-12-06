@@ -37,7 +37,7 @@ If challenges in consecutive rounds are too similar (Jaccard similarity >= 0.7),
 - **Web UI** -- Browser-based interface with real-time WebSocket streaming, thread browser, and 3D Decision Space visualization
 - **REST API** -- Full HTTP API via `duh serve` with authentication, rate limiting, and WebSocket streaming
 - **MCP server** -- Run as a Model Context Protocol server for AI agent integration via `duh mcp`
-- **Python client** -- Async and sync client library for the REST API (`pip install duh-client`)
+- **Python client** -- Async and sync client library for the REST API ([installation](python-client.md))
 - **Batch processing** -- Process multiple questions from a file with `duh batch`
 - **Export** -- Export threads as JSON or Markdown with `duh export`
 - **Decision taxonomy** -- Auto-classify decisions by intent, category, and genus for structured recall
@@ -52,7 +52,7 @@ If challenges in consecutive rounds are too similar (Jaccard similarity >= 0.7),
 ## Quick start
 
 ```bash
-uv add duh
+uv tool install git+https://github.com/msitarzewski/duh.git
 export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...
 duh ask "What database should I use for a new SaaS product?"

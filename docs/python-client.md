@@ -4,8 +4,12 @@ The `duh-client` package provides async and sync Python clients for the duh REST
 
 ## Installation
 
+Install the client from the repository's `client/` subdirectory. This is the REST API client, not the engine or CLI.
+
 ```bash
-pip install duh-client
+uv add "git+https://github.com/msitarzewski/duh.git#subdirectory=client"
+# or, in an activated virtual environment
+python -m pip install "git+https://github.com/msitarzewski/duh.git#subdirectory=client"
 ```
 
 ## Quick start
@@ -203,3 +207,7 @@ async def main():
 
 asyncio.run(main())
 ```
+
+## Budget receipts
+
+Pass `budget` and/or `token_budget` to constrain a run. Result `usage` retains confirmed `cost_usd`, `uncertain_cost_usd`, `exposure_cost_usd` and `usage_final`. `DuhAPIError` exposes the stable `code` and optional `usage` receipt as well as `status_code` and `detail`, so failures can preserve already-spent or unresolved amounts. Thread receipt fields remain nullable for historical records. A missing receipt does not release a caller's reserved allowance. See [the wire contract](api-reference.md#budget-receipts).

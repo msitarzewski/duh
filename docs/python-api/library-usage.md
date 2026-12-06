@@ -4,11 +4,15 @@ Use duh as a Python library for programmatic consensus, custom providers, and in
 
 ## Installation
 
+Add the engine to your project from the Duh repository, not from PyPI:
+
 ```bash
-uv add duh
-# or
-pip install duh
+uv add "git+https://github.com/msitarzewski/duh.git"
+# or, in an activated virtual environment
+python -m pip install "git+https://github.com/msitarzewski/duh.git"
 ```
+
+If you're connecting to a running Duh API instead, use the separate [Python client](../python-client.md).
 
 ## Providers
 
