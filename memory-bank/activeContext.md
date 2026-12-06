@@ -1,11 +1,129 @@
 # Active Context
 
-**Last Updated**: 2026-10-31
-**Current Phase**: Operational correctness review
-**State**: APPROVAL — operational corrections and regression coverage complete; required local and source CI checks passed
+## Private MCP search and context — 2026-11-12T20:23:39.261417+00:00 [COMPLETED / consumer qualified]
+
+State END for this scoped integration.
+
+Optional `tools.web_search.backend = "mcp"` uses the consumer-owned private source-reader connection contract. The search tool transmits only its query and configured operation identifiers; provider credentials stay in the consumer. Owned private connection-file, symlink, fixed-loopback, bearer/MCP headers, no-proxy/no-redirect and response-size controls are shared with source reading. Explicit consumer admission policy is required; loopback does not establish free search. Missing private configuration refuses rather than silently switching providers. Defaults, paid reservations and provider guards are unchanged.
+
+The concrete search class explicitly declares its configured admission policy so the bounded registry exposes the tool. Regression tests execute actual bounded registration and calls. Structured JSON search leads and disabled/exhausted flags survive working-history compaction. Adaptive packing includes newest replies when necessary, retains informative whole paragraphs with stable source/passage references, deduplicates repeated quotes/leads and preserves local completion headroom before another batch fills context. Full raw source/tool/citation archives remain intact. Private numeric pre-send context-refusal diagnostics contain no prompt or credential content. No context/memory guard was expanded and no source-count quota was introduced.
+
+Final **1,741 unit tests**, 31 latest focused history tests, 97 context/provider tests and 128 adapter/registry tests passed; mypy on 65 files and scoped Ruff/format passed. Ten existing source/test paths changed, no new production file, dependency, database migration or authentication change. Existing unrelated dirty edits are preserved; no commit, push or publication.
+
+**Actual native-consumer qualification completed:** the local proposer, independent reviewer and reviser committed a sourced research result using the private search/read tools. The consumer automatically checked 12 saved documents and accepted ten relevant documents across six origins, including five primary sources, without manual source labels or scope waiver. All raw citations/evidence are retained. The consumer then completed its local writer, narration and export pipeline and displayed the book in its native Library. This establishes transport/context/consumer integration, not universal research, length or audio quality: the consumer explicitly retains a duration discrepancy and speech-review warnings. All model inference stayed local with zero paid model/API exposure and zero ChatGPT usage; search-plan usage is separately governed. Interrupted local token receipts remain unknown rather than erased. Broader factual/editorial/model/device acceptance is separate.
+
+No consumer research or inference remains active for this task. Keep all raw archives and cost/usage history. Exact context-failure replay (68,367 required versus65,536) fits after compaction at54,157 with48messages; focused-card replay retains17informative paragraphs/nine duplicate references. These offline replays sent no HTTP. Generic provider/cost controls remain authoritative.
+
+## Research budgeting, preservation and recovery — 2026-11-09
+
+Established Duh research and streaming now preserve complete tool/native/model citation catalogs with titles, snippets and provenance. Optional private call/tool receipts retain exact data and usage independently of bounded working history. Qualified OpenAI cached-input and long-context rates settle against conservative cold reservations; unknown fees, failed calls and malformed usage retain exposure. The original consumer ledger is never retroactively repriced without supporting receipts. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-5.5), [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
+
+Monetary research allocation preserves funds for proposal completion, independent reviews and revision. Automatic choices must fit the active allowance; explicit selections remain authoritative. Seeded preserved evidence does not require redundant discovery. Open-ended tools require enforced monetary or finite token admission, with no source-count quota. Research guidance distinguishes publisher/study/retrieval dates and requires current model/evaluation corroboration for present capability claims.
+
+Explicit terminal streaming failures now carry a stable code and validated usage. Safe failure receipts retain exception type/status and the full reservation, excluding raw provider error bodies. Normal Anthropic end_turn/stop_sequence completion is not falsely labelled truncated. A native consumer may reconcile exact book/request/date-bound private journals and GET-only recover a genuine independently reviewed committed round; later incomplete turns and the failed run remain visible. No successful ask response is fabricated, no unknown cost is released, and a legacy reconciliation without a valid round stops before new paid admission.
+
+**Actual integration qualification:** A native consumer app's first investigation saved32pages but failed before proposal at its full-rate cost estimate. The corrected same-book retry committed an Anthropic proposal, independent OpenAI review and Anthropic revision. Google review/later-round proposal failed; genuine round1 was recovered with zero new paid calls. Saved corpus36documents,71citationrecords/38uniqueURLs,19publisherdates. Consumer known plus uncertain exposure stayed under its unchanged cost cap. This is recovered research, not normal full two-round completion,150-source parity, semantic approval or a new finished audiobook.
+
+The consumer also fixes mixed source-index JSON decoding and automatically selects whole evidence passages for writer context, retaining a complete private hash-bound archive. It reached chapter planning and was intentionally paused; historical books/charges and all raw sources are preserved.
+
+**Verification:** 1,734 backend unit tests, mypy65files and scoped Ruff passed after final changes. Consumer full624native/3existing skips before late recovery/packing refinements, final51client/signing/layout and actual app recovery passed. No new dependency/schema, credentials, ledger reset, commit or publication. Google failure's precise HTTP cause was not captured in the older helper; future safe failure receipts improve diagnosis. Broader model/semantic research quality remains unproven.
+
+## Budgeted research and complete citations — 2026-11-09
+
+Duh's existing consensus engine and streaming API now retain complete citations from every tool iteration and research phase, including titles, snippets and provenance. Search leads are distinguished from native grounding, actual reader results and model-returned links. The thread API preserves these fields. Catalogs are not limited to a final model answer or a small source count.
+
+`tools.max_rounds = 0` opts into research that continues until completion or enforced run-budget admission; ordinary default remains five. A zero-price model requires a token guard for this mode. Per-provider request deadlines remain, while an entire multi-call investigation no longer inherits one provider-call timer.
+
+Native grounding remains financial-policy aware. Qualified direct Gemini2.5 endpoints reserve the complete possible injected context, the higher long-context token tier where applicable, and$0.035per grounded prompt; actual usage settles atomically. Failed or malformed receipts retain exposure. Free allowances are not presumed. Qualification expires before the announced December1model rerouting. Unqualified native routes retain ordinary generic search instead of silently incurring unpriced tool charges. [Official pricing](https://ai.google.dev/gemini-api/docs/pricing).
+
+Validation:1729unit tests,mypy65sourcefiles,scopedRuff passed. Fixtures verify175returned links across12tool cycles and native fee/context admission, settlement and failure exposure; they do not prove actual175source research or universal provider/model quality. No dependency/schema migration, credentials, commit or publication.
+
+
+## Guided web research and source reading — 2026-11-09
+
+An opt-in `tools.research = true` profile treats supplied links as seeds, asks models to investigate material questions and counterevidence, separates historical examples from current releases, and discloses unresolved gaps. The proposal gets one reminder if it tries to finalize without tools. After search results, guidance directs actual document reading when that tool is available. Ordinary discussion behavior stays unchanged.
+
+`tools.max_rounds` now reaches the tool loop (default five, configurable within the existing one-to-ten framework range); the provider-specific two-round local override is removed. Consensus rounds, tool cycles, results per query, model context, response allocation, total tokens and monetary admission remain separate controls. A result count is not a website quota or evidence of research completeness.
+
+The free-search adapter now uses maintained `ddgs` 9.16.1 with explicit DuckDuckGo/Brave engines and an English region. The obsolete dependency forced Bing regardless of the requested backend and produced poor relevance in an integration test. The lock changes only the search package and its `primp` transport dependency; provider SDK pins are preserved. Search snippets remain leads, not full source documents.
+
+An optional `tools.web_read` adapter connects to a configured local MCP source service. It reads a private, owned, nonsymlink connection descriptor; restricts transport to fixed loopback `/mcp`; disables environment proxies and redirects; authenticates stateless MCP headers; and bounds response bytes. Connection tokens stay out of config, model messages and tool results. The source service owns public URL/DNS/robots/browser/extraction/persistence policy. Budgeted use requires the administrator's explicit `budget_safe = true` declaration for a service that performs no paid operations; loopback alone is not proof of free execution. No arbitrary file path or command is model-selectable.
+
+The OpenAI-compatible adapter preserves structured assistant tool calls and matched tool results; Ollama receives its native `tool_name` history. Optional message fields keep existing text-only constructors compatible. Input reservations include serialized call arguments, not only visible message content. Other adapters keep their existing text-tool path without an artificial assistant placeholder. One budget-admitted tools-disabled completion can recover an empty or placeholder response after tools; a repeated placeholder remains a failure. Raw failures and usage are retained. This corrects an integration failure in which a local model echoed an injected tool placeholder instead of producing a proposal. No placeholder is promoted into a decision.
+
+Research profiles are not interchangeable: provider-native grounding and its complete phase-attributed citation lists remain the established frontier path. Generic local tool use does not establish equivalent breadth or model quality. A native consumer's original local cumulative allowance stopped a completed proposal/review before revision, despite zero API spend; work budgets and monetary caps must be classified separately. Preserve all citation records independently of per-request prompt packing. Enabling native search under a hard monetary bound requires qualified tool-cost accounting; do not bypass admission to reproduce a larger source count.
+
+Verification:1,723backend unit tests,mypy65sourcefiles,Ruff/format14changedPythonfiles passed. A local native consumer completed a real proposal, distinct review and revision with17normal response receipts and zeroAPIspend; replay was idempotent. Research breadth did not qualify:26requested searches produced onlythe2supplied source documents and no structured provider citations. This is execution evidence, not parity with native grounded research or semantic quality acceptance. Existing spending reservations, serial local inference and incomplete-response handling remain authoritative. No paid fallback, credential migration, schema migration, commit or publication.
+
+
+## Local response-budget integration completed — 2026-11-09
+
+The native consumer’s same saved all-local project completed its full workflow after the response-budget correction. Its independent reviewer finished normally at8366tokens, beyond the former8Kceiling; the completed discussion retained six genuine response receipts and zero APIcost. The original failed review and partial output remain preserved, never reclassified as an accepted round. Native downstream bounded support checks also retained/recovered their own incomplete replies without partial approval or resetting counters.
+
+Duh local metadata permits16Koutput within64Kcontext; the consumer retains120Ktotalresearchtokens/serialmodels/no paidfallback. ProviderManager.output_token_limit shares requested/configured/model ceilings with dispatch and allthreecorepromptbuilders; remainingrunbudget can still lower admission. Backend1711unit tests/mypy65/Ruff/format5passed. Fiveexisting backend source/test paths integrated,65unrelateddirtypaths and existing owner work preserved; owned documentation tracked separately. Current running consumer qualified16Ktransport; prompt-guidance alignment was tested independently because that research server had already loaded its previous prompts. No provider-wide quality, human listening, publication, credential/schema/dependency change, commit or push is claimed.
+
+## Local research response and prompt budgets — 2026-11-08 (T132)
+
+Fixed a real independent-review truncation: LFM generated substantial hidden reasoning despite think=false, exhausting8K before its answer ended. The explicit local route now permits16Koutput within unchanged64Kcontext/120Ktotalrun cap. Length-truncated results remain failures with private raw receipts, never partial approved research. A separate prompt bug advertised32K regardless of dispatch admission; proposal/challenge/revision now share ProviderManager.output_token_limit with dispatch, respecting requested, configured and model ceilings. Guidance asks for brief reasoning and a complete final answer. Remaining run budget can lower admission further.
+
+1711backend unit tests, mypy65sourcefiles and Ruff/format5files passed. The native consumer passed34focusedSwiftchecks, signedCloudDebug/canonicalinstall, and verified actual16Krequests. A real LFMreview then finished normally at8366tokens; finalresearchrevision/bookproduction qualification still running. The failed first run, same saved book, financial/retakehistory and unrelated dirty edits are preserved. No partial-result acceptance, paid fallback, authentication migration, schema/dependency change, commit/push or public release.
+
+## Local reasoning response allowance — 2026-11-08 (T132)
+
+A native consumer app’s new same-subject research exposed an actual LFM 8192-output failure: reasoning consumed most of the budget despite think=false. Local ModelInfo now permits16384 output tokens within unchanged64Kcontext; the consumer explicitly configures/checks16K and retains120Ktotalrun cap, serial inference/keep_alive0, raw receipt privacy and rejection of length-truncated results. No partial answer is accepted. Isolated backend regression/fullQA inprogress; native same-book retry after signed installation pending. Original failed3receipts and queuedbook preserved; no paidfallback, no counter reset/DB rescue. Only provider and its tests edited; unrelated dirty files hash-verified. No commit/push/release.
+
+## Optional metadata and local response budgets — 2026-11-08
+
+Local research keeps context and output budgets separate:64Kactive context,8Kmaximum main output,120Krun-token allowance. The installed models used in the live integration declared128Kcontext. The executive overview has a separate2Koutput budget and now requests at most300words; it is ancillary to the committed research decision.
+
+A live round completed before its overview hit that2Klimit. Optional taxonomy/overview/followups now handle local ConfigError responses gracefully while retaining existing cost-limit propagation. Core incomplete responses still fail; private local request/response journals retain stop reasons and partial output before validation. Raw local receipts are600permissions in a700directory; no APIcredentials are attached to loopback generation.
+
+Integration evidence: substantive proposal, distinct-model review and revision were recovered from the real committed round via consumer GETs, with zero extra inference and unchanged original failure/engine receipts. No successful ask was fabricated. This qualifies one local research workflow, not universal model quality or publication originality. Native consumer source retrieval and manuscript processing remain separate responsibilities.
+
+1,708backend unit tests, mypy65files and changed-path Ruff passed. No commit, push, paid fallback or publication.
+
+
+## Local research false-success correction — 2026-11-08
+
+Live integration exposed a false completion: exhausted tool requests were returned as an answer and blank proposals/revisions could reach commit. The tool loop now requires text, respects the local provider’s two-round cap, and makes at most one budget-admitted final text call with tools disabled after tool exhaustion. Empty or continued-tool finalization fails. Consensus handlers reject empty/placeholder proposals and revisions. JSON schema/stop requests are forwarded by the local adapter; actual local model tool/thinking/context capabilities are checked.
+
+1,703 unit tests, mypy65files and changed-path Ruff passed. Live source-based discussion quality after the final fix has not yet been qualified. Earlier local HTTP200/COMMIT evidence contained an empty answer and is not accepted as product success. Raw attempts/usage were retained; no paid fallback, commit or publication.
+
+
+## Explicit local-only Ollama research — 2026-11-08
+
+An opt-in `local_only = true` configuration rejects enabled cloud providers and requires a finite token limit. A local provider uses the fixed `http://127.0.0.1:11434/v1` endpoint and an explicit installed-model allowlist, verified against Ollama metadata. The existing adapter sends bounded native Ollama requests with a capability-checked64K context, at most4,096 output tokens, serial execution and `keep_alive: 0`. No cloud catalog/model fallback is used. Local model metadata reports zero API price and local execution; this does not price hardware or electricity.
+
+JSON schema and stop requirements are forwarded, and tool/thinking support is checked against actual model descriptors. `/api/health` advertises the version2 local policy, allowlisted model references and token limit without inference. Local `/api/ask` requires one non-decomposed round and an explicit token budget no larger than the configured cap; a USD request budget is rejected. Generic free web search may still use the network. Hosts requiring credential isolation should launch with `PYTHON_DOTENV_DISABLED=1` and a minimal environment. Existing paid-provider behavior and financial holds remain unchanged.
+
+Verification:1,701 unit tests passed, mypy65files and changed-path Ruff passed. Live model quality and latency remain separate acceptance checks. No commit or publication performed.
+
+
+## Budget-compatible automatic selection — 2026-11-06
+
+Automatic selection now uses the same active-budget eligibility policy as pre-send admission. Proposal, review, classification, refinement, synthesis, voting and memory-summary selectors omit native-search billing routes and unqualified pricing when their active budget cannot bound them. Public model discovery still returns the complete registered catalog. Explicit incompatible panel/proposer/reviewer selections fail before a proposal or sibling can incur cost; requests are never silently rerouted after an authentication failure.
+
+The dispatch guard remains authoritative and shares its reason function with selection. Existing reservation/settlement, unknown exposure, endpoint qualification and paid-tool controls remain unchanged. Six new offline regression cases reproduce the selection/admission mismatch, preserve unbounded and token-only behavior, keep discovery intact and prove explicit rejection before any call. Three existing mock-based suites now stub the new selection interface.
+
+Verification:1,865 backend tests passed;12opt-inloadtests excluded. Mypy checked65sourcefiles;Ruff and formatting passed. No dependency/schema/version change, frontend edit, key-value inspection, inference trial, deployment or publication. Prior uncommitted work is preserved through isolated before-image/hash guards. Live provider/billing and product quality remain separate acceptance work.
+
+Prior dated checkpoints below are historical.
+
+
+## Budget integration — 2026-11-05
+
+Implemented in an isolated copy after owner approval: atomic usage validation/settlement; distinct known, uncertain and total exposure across consensus, REST/WS/MCP, thread JSON, Python client and frontend; explicit free-or-rejected budgeted tool policy; truthful static health discovery. Unknown/overridden provider pricing is unqualified for bounded calls. Existing run-budget machinery and all unrelated working-tree changes are preserved. No schema migration, dependency/version change, provider call, credential-value inspection, deployment, commit or publication was performed by this batch.
+
+Verification before final provider-endpoint additions: 1,807 backend tests passed with 12 opt-in load tests excluded; 31 Python client tests and 211 frontend tests passed; mypy for 65 source files, Ruff, TypeScript and frontend build passed. Final adapter qualification results are recorded in the completion entry below. Public documentation contains only reusable source behavior and evidence; private consumer implementations and operational access details stay out of this repository's memory.
+
+Next: preserve source hash equivalence through guarded integration, then independently qualify provider pricing/billing assumptions and live production. Static health capabilities do not prove that an inference provider is configured or reachable. Prior modernization and release gates remain open.
+
+**Last Updated**: 2026-12-05
+**Current Phase**: Consolidation — open PRs and uncommitted Nov 5–12 work merged to `main`
+**State**: COMPLETE — PR #28 (operational corrections) and PR #29 (Workers AI GLM-5.2 → DeepSeek V4.1 Flash) merged 2026-12-05; the Nov 5–12 budget/research batch and install-doc fixes merged through one consolidation PR
 **Documentation policy**: Record public source behavior and validation only; omit credentials, personal information, machine access details, and restricted downstream implementation.
-**Review Branch**: `codex/operational-review`; prior approved engine revision `0a4dc9f`
-**Next Action**: Completion review of PR #28 before merge and rollout. Production remains unchanged; deployment must retain the permission closing step.
+**Review Branch**: none — all work is on `main`
+**Next Action**: None scheduled. Production remains unchanged; deployment must retain the permission closing step. Gemini 2.5 native-search budget qualification expired on 2026-12-01 by design (`ProviderManager.budgeted_native_search`); requalify a successor model before relying on budgeted native grounding.
 
 ## Approved Shared Engine and Run-Scoped Usage
 - User approved completion and rollout on 2026-10-29. Implementation and source rollout are complete. Public CI passed, and the installed engine source hash and public exports match the approved immutable revision.
@@ -224,9 +342,17 @@ Findings are based on executed local probes, not assumptions about the original 
 
 
 ## Operational Build Validation (2026-10-31)
-State: APPROVAL. User-requested corrections are implemented and required local/source CI checks passed. Completion review is pending; production has not been deployed.
+State: COMPLETE — PR #28 merged to main on 2026-12-05 (`dc5d5a8`). Production has not been deployed.
 Consistent SQLite snapshots/restore extend the existing backup module. Additive revision 006 aligns columns, nullability, indexes, and uniqueness with the ORM; startup-patched legacy data is preserved. PostgreSQL ORM writes exposed aware datetimes bound to timezone-free columns. The existing model module now normalizes UTC inputs at the SQLAlchemy binding boundary, keeping stored values and SQL types unchanged. Portable JSON restore recognizes the timestamp type. CI adds PostgreSQL legacy/fresh migration and real ORM write/update checks.
 
 Local operational QA passed: 1,747 core Python tests, mypy for 65 files, Ruff/formatting, SQLite migration/restore regressions, and PostgreSQL migration/ORM write checks. Source CI passed all required jobs. Final review-commit checks are being verified. Existing warning categories remain visible. The only new repository file is additive migration 006.
 
 Remote validation passed on Python 3.11–3.14, PostgreSQL populated/fresh migration parity and ORM writes/updates, frontend typecheck/204 tests/build, lint, and mypy. Packaged Python 3.11 WAL snapshot/restore and timestamp binding passed with networking disabled. Review: PR #28.
+
+## Budget integration completion — 2026-11-05
+
+[COMPLETED DEVELOPMENT CHECKS] Final frozen source passed 1,859 backend tests plus 31 Python client tests (1,890 total); 12 opt-in load tests excluded. All 211 frontend tests, mypy65sourcefiles, Ruff/format166files, TypeScript and frontend build passed. All4SDKadapters qualify recognized official effective endpoints; unknown/custom/Vertex/unverifiable routes are rejected for budgeted transport, including endpoint changes after registration. No provider inference or credential-value inspection occurred. Guarded source integration retains all50pre-existingdirtypaths; no package release, commit, push or public deployment. Live provider/billing qualification and unrelated modernization remain pending.
+
+## Operational transition — 2026-11-09 budgeted research
+
+APPLY/RUNNING. Codex integrated15source/test paths after1729unit tests,mypy65,scopedRuff. Baseline hashes verified all unrelated source files unchanged. Existing documentation extended; no new dependency/schema or publication. The repository has no `.brain` directory, so this transition is recorded here and in the native consumer’s existing operational log rather than creating a second log hierarchy. Canonical signed native consumer is installed; its618Swift/3existing skips plus42final client checks and75Python/helper checks passed. Fresh consumer research qualification is queued behind automatic Studio readiness; no paid research call is inferred yet. Next: actual source/citation/accounting verification through that consumer.
