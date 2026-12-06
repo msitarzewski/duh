@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,6 +16,7 @@ from duh.config.schema import DuhConfig
 from duh.consensus.machine import ChallengeResult, ConsensusState
 from duh.memory.models import Base, User
 from duh.providers.base import ModelCapability, ModelInfo, ModelResponse, TokenUsage
+from duh.providers.manager import ProviderManager, UsageSnapshot
 
 # Patch at the source modules since _stream_consensus uses lazy imports
 _HANDLERS = "duh.consensus.handlers"
@@ -76,12 +77,18 @@ def _create_test_app() -> FastAPI:
     pm.total_cost = 0.05
     pm.total_input_tokens = 1000
     pm.total_output_tokens = 500
+    pm.usage_snapshot = UsageSnapshot(1000, 500, 0.05)
+    pm.usage_scope.return_value.__enter__.return_value.snapshot.return_value = (
+        pm.usage_snapshot
+    )
     pm.list_all_models.return_value = [
         _make_model_info("test:model-a"),
         _make_model_info("test:model-b"),
     ]
+    pm.list_selectable_models.return_value = pm.list_all_models.return_value
     provider = MagicMock()
     provider.send = AsyncMock(return_value=_make_response("Test overview"))
+    pm.send = provider.send
     pm.get_provider.return_value = (provider, "model-a")
     pm.get_model_info.return_value = _make_model_info()
     app.state.provider_manager = pm
@@ -450,7 +457,7 @@ class TestWebSocketAuthentication:
             "duh.api.routes.ws._stream_consensus", new_callable=AsyncMock
         ) as run:
             with TestClient(app).websocket_connect("/ws/ask") as ws:
-                ws.send_json({"question": "x" * 70000})
+                ws.send_json({"question": "x" * 1_048_577})
                 assert ws.receive_json()["type"] == "error"
             run.assert_not_awaited()
 
@@ -493,3 +500,36 @@ class TestWebSocketCostCancellation:
             )
         assert cancelled.is_set()
         ws.send_json.assert_not_awaited()
+
+
+def test_websocket_budget_error_keeps_the_execution_receipt_after_scope_exit(
+    monkeypatch,
+):
+    from duh.api.routes import ws as route
+    from duh.core.errors import ProviderError
+    from duh.providers.base import PromptMessage
+    from tests.fixtures.providers import MockProvider
+
+    app = _create_test_app()
+    manager = ProviderManager(cost_hard_limit=1)
+    provider = MockProvider(responses={"m": "answer"}, output_cost=1_000_000)
+    asyncio.run(manager.register(provider))
+    app.state.provider_manager = manager
+    provider.send = AsyncMock(
+        side_effect=ProviderError("mock", "Synthetic uncertain call")
+    )
+
+    async def run(*args, **kwargs):
+        with suppress(ProviderError):
+            await manager.send("mock:m", [PromptMessage("user", "Q")])
+        await manager.send("mock:m", [PromptMessage("user", "Q")])
+
+    monkeypatch.setattr(route, "_stream_consensus", run)
+    with TestClient(app).websocket_connect("/ws/ask") as ws:
+        ws.send_json({"question": "Synthetic budget question"})
+        error = ws.receive_json()
+    assert error["code"] == "budget_exhausted"
+    assert error["usage"]["cost_usd"] == 0
+    assert error["usage"]["uncertain_cost_usd"] == 1
+    assert error["usage"]["exposure_cost_usd"] == 1
+    assert error["usage"]["usage_final"] is False

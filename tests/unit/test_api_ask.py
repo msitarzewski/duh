@@ -316,3 +316,33 @@ async def test_round_override_is_request_scoped():
         assert run.call_args.args[1].general.max_rounds == 1
         assert config.general.max_rounds == original_rounds
     await client.app.state.engine.dispose()
+
+
+async def test_request_budget_rejects_before_paid_work():
+    client, _ = await _make_app()
+    pm = client.app.state.provider_manager
+    provider, _ = pm.get_provider("mock:model-a", check_rate_limit=False)
+    response = client.post("/api/ask", json={"question": "Q", "budget": 0.000001})
+    assert response.status_code == 402
+    assert response.json()["code"] == "budget_exhausted"
+    assert response.json()["usage"]["cost_usd"] == 0
+    assert not provider.call_log
+
+
+async def test_request_token_budget_rejects_before_paid_work():
+    client, _ = await _make_app()
+    response = client.post("/api/ask", json={"question": "Q", "token_budget": 1})
+    assert response.status_code == 402
+    assert response.json()["code"] == "budget_exhausted"
+
+
+async def test_request_budget_values_are_validated():
+    client, _ = await _make_app()
+    for limits in [
+        {"budget": -1},
+        {"budget": 0},
+        {"token_budget": 0},
+        {"token_budget": 1.5},
+    ]:
+        response = client.post("/api/ask", json={"question": "Q", **limits})
+        assert response.status_code == 422

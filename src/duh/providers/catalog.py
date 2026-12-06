@@ -116,6 +116,10 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "max_output_tokens": 128_000,
             "input_cost_per_mtok": 5.00,
             "output_cost_per_mtok": 30.00,
+            "cached_input_cost_per_mtok": 0.5,
+            "long_context_threshold": 272_000,
+            "long_input_multiplier": 2.0,
+            "long_output_multiplier": 1.5,
         },
         {
             "model_id": "gpt-5.4",
@@ -124,6 +128,10 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "max_output_tokens": 128_000,
             "input_cost_per_mtok": 2.50,
             "output_cost_per_mtok": 15.00,
+            "cached_input_cost_per_mtok": 0.25,
+            "long_context_threshold": 272_000,
+            "long_input_multiplier": 2.0,
+            "long_output_multiplier": 1.5,
         },
         {
             "model_id": "gpt-5.4-mini",
@@ -132,6 +140,7 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "max_output_tokens": 128_000,
             "input_cost_per_mtok": 0.75,
             "output_cost_per_mtok": 4.50,
+            "cached_input_cost_per_mtok": 0.075,
         },
         {
             "model_id": "gpt-5.2",
@@ -140,6 +149,7 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "max_output_tokens": 128_000,
             "input_cost_per_mtok": 1.75,
             "output_cost_per_mtok": 14.00,
+            "cached_input_cost_per_mtok": 0.175,
         },
         {
             "model_id": "gpt-5-mini",
@@ -148,6 +158,7 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "max_output_tokens": 128_000,
             "input_cost_per_mtok": 0.25,
             "output_cost_per_mtok": 2.00,
+            "cached_input_cost_per_mtok": 0.025,
         },
     ],
     "google": [

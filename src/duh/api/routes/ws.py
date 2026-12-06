@@ -11,12 +11,13 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
 from duh.api.auth import authenticate_connection
+from duh.core.errors import CostLimitExceededError, TokenLimitExceededError
 
 if TYPE_CHECKING:
     from duh.config.schema import DuhConfig
     from duh.consensus.machine import ChallengeResult, ConsensusContext
     from duh.providers.base import ModelResponse
-    from duh.providers.manager import ProviderManager
+    from duh.providers.manager import ProviderManager, UsageLedger
     from duh.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -27,13 +28,16 @@ router = APIRouter(tags=["websocket"])
 class WebSocketAskRequest(BaseModel):
     """Bound the authenticated first message before starting paid provider work."""
 
-    question: str = Field(min_length=1, max_length=20_000)
+    question: str = Field(min_length=1, max_length=200_000)
     rounds: int = Field(default=3, ge=1, le=10, strict=True)
     panel: list[str] | None = Field(default=None, max_length=20)
     proposer: str | None = Field(default=None, max_length=200)
     challengers: list[str] | None = Field(default=None, max_length=20)
     token: str | None = Field(default=None, max_length=16_384)
     api_key: str | None = Field(default=None, max_length=512)
+    budget: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    token_budget: int | None = Field(default=None, gt=0, strict=True)
+    evidence_seeded: bool = Field(default=False, strict=True)
 
 
 @router.websocket("/ws/ask")
@@ -64,10 +68,11 @@ async def ws_ask(websocket: WebSocket) -> None:
         {"type": "error", "message": "..."}
     """
     await websocket.accept()
+    execution_usage: UsageLedger | None = None
 
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=10)
-        if len(raw.encode("utf-8")) > 65_536:
+        if len(raw.encode("utf-8")) > 1_048_576:
             raise ValueError("Request too large")
         data = json.loads(raw)
         if not isinstance(data, dict):
@@ -87,19 +92,35 @@ async def ws_ask(websocket: WebSocket) -> None:
 
         tool_registry = getattr(websocket.app.state, "tool_registry", None)
 
-        await _stream_consensus(
-            websocket,
-            question,
-            config,
-            pm,
-            panel=panel,
-            proposer_override=proposer_override,
-            challengers_override=challengers_raw,
-            tool_registry=tool_registry,
-        )
+        with pm.usage_scope(
+            budget=body.budget, token_budget=body.token_budget
+        ) as execution_usage:
+            await _stream_consensus(
+                websocket,
+                question,
+                config,
+                pm,
+                panel=panel,
+                proposer_override=proposer_override,
+                challengers_override=challengers_raw,
+                tool_registry=tool_registry,
+                evidence_seeded=body.evidence_seeded,
+            )
 
     except WebSocketDisconnect:
         pass
+    except (CostLimitExceededError, TokenLimitExceededError) as exc:
+        await websocket.send_json(
+            {
+                "type": "error",
+                "code": "budget_exhausted",
+                "message": str(exc),
+                "usage": execution_usage.snapshot().to_wire()
+                if execution_usage is not None
+                else {},
+            }
+        )
+        await websocket.close()
     except (HTTPException, ValidationError, ValueError, TimeoutError) as exc:
         message = exc.detail if isinstance(exc, HTTPException) else "Invalid request"
         if isinstance(exc, ValueError) and str(exc) == "Missing question":
@@ -110,7 +131,14 @@ async def ws_ask(websocket: WebSocket) -> None:
         logger.exception("WebSocket error during /ws/ask")
         try:
             await websocket.send_json(
-                {"type": "error", "message": "Consensus failed. Please try again."}
+                {
+                    "type": "error",
+                    "code": "consensus_failed",
+                    "message": "Consensus failed. Please try again.",
+                    "usage": execution_usage.snapshot().to_wire()
+                    if execution_usage is not None
+                    else {},
+                }
             )
             await websocket.close()
         except Exception:
@@ -127,6 +155,7 @@ async def _stream_consensus(
     proposer_override: str | None = None,
     challengers_override: list[str] | None = None,
     tool_registry: ToolRegistry | None = None,
+    evidence_seeded: bool = False,
 ) -> None:
     """Adapt shared engine events and incremental persistence to WebSocket IO."""
     from duh.consensus.engine import ConsensusEvent, EngineOptions
@@ -147,6 +176,7 @@ async def _stream_consensus(
             proposer=proposer_override,
             challengers=tuple(challengers_override) if challengers_override else None,
             web_search=config.tools.enabled and config.tools.web_search.native,
+            evidence_seeded=evidence_seeded,
         ),
         tool_registry=tool_registry,
         emit=consume,
@@ -174,7 +204,8 @@ async def _stream_challenges(
                 "type": "challenge",
                 "model": challenge.model_ref,
                 "content": challenge.content,
-                "truncated": response.finish_reason != "stop",
+                "truncated": response.finish_reason
+                not in {"stop", "end_turn", "stop_sequence"},
                 "citations": list(challenge.citations) or None,
             }
         )

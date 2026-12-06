@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+from mcp.types import CallToolResult, TextContent, Tool
 
 server = Server("duh")
 
@@ -35,6 +35,16 @@ def _get_tools() -> list[Tool]:
                         "type": "integer",
                         "default": 3,
                         "description": "Max consensus rounds",
+                    },
+                    "budget": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "description": "Maximum spend in USD for this execution",
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum combined input and output tokens",
                     },
                 },
                 "required": ["question"],
@@ -88,7 +98,7 @@ async def list_tools() -> list[Tool]:
 
 
 @server.call_tool()  # type: ignore[untyped-decorator]
-async def call_tool(name: str, arguments: dict) -> list[TextContent]:  # type: ignore[type-arg]
+async def call_tool(name: str, arguments: dict) -> list[TextContent] | CallToolResult:  # type: ignore[type-arg]
     """Handle tool calls."""
     if name == "duh_ask":
         return await _handle_ask(arguments)
@@ -100,7 +110,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:  # type: i
         return [TextContent(type="text", text=f"Unknown tool: {name}")]
 
 
-async def _handle_ask(args: dict) -> list[TextContent]:  # type: ignore[type-arg]
+async def _handle_ask(args: dict) -> list[TextContent] | CallToolResult:  # type: ignore[type-arg]
     """Run consensus and return decision."""
     import json
 
@@ -116,42 +126,60 @@ async def _handle_ask(args: dict) -> list[TextContent]:  # type: ignore[type-arg
     config.general.max_rounds = rounds
     pm = await _setup_providers(config)
 
-    with pm.usage_scope():
-        if protocol == "voting":
-            from duh.consensus.voting import run_voting
+    from duh.core.errors import CostLimitExceededError, TokenLimitExceededError
 
-            aggregation = config.voting.aggregation
-            result = await run_voting(question, pm, aggregation=aggregation)
-            return [
-                TextContent(
-                    type="text",
-                    text=json.dumps(
-                        {
-                            "decision": result.decision,
-                            "confidence": result.confidence,
-                            "rigor": result.rigor,
-                            "votes": len(result.votes),
-                            "cost": pm.total_cost,
-                        }
-                    ),
+    with pm.usage_scope(
+        budget=args.get("budget"), token_budget=args.get("token_budget")
+    ) as ledger:
+        try:
+            if protocol == "voting":
+                from duh.consensus.voting import run_voting
+
+                result = await run_voting(
+                    question, pm, aggregation=config.voting.aggregation
                 )
-            ]
-        else:
-            consensus_result = await run_consensus(question, config, pm)
-            return [
-                TextContent(
-                    type="text",
-                    text=json.dumps(
-                        {
-                            "decision": consensus_result.decision,
-                            "confidence": consensus_result.confidence,
-                            "rigor": consensus_result.rigor,
-                            "dissent": consensus_result.dissent,
-                            "cost": consensus_result.usage.cost_usd,
-                        }
-                    ),
-                )
-            ]
+                payload = {
+                    "decision": result.decision,
+                    "confidence": result.confidence,
+                    "rigor": result.rigor,
+                    "votes": len(result.votes),
+                    "cost": pm.total_cost,
+                    "usage": pm.usage_snapshot.to_wire(),
+                }
+            else:
+                consensus_result = await run_consensus(question, config, pm)
+                payload = {
+                    "decision": consensus_result.decision,
+                    "confidence": consensus_result.confidence,
+                    "rigor": consensus_result.rigor,
+                    "dissent": consensus_result.dissent,
+                    "cost": consensus_result.usage.cost_usd,
+                    "usage": consensus_result.usage.to_wire(),
+                }
+            return [TextContent(type="text", text=json.dumps(payload))]
+        except Exception as exc:
+            code = (
+                "budget_exhausted"
+                if isinstance(exc, (CostLimitExceededError, TokenLimitExceededError))
+                else "consensus_failed"
+            )
+            return CallToolResult(
+                isError=True,
+                content=[
+                    TextContent(
+                        type="text",
+                        text=json.dumps(
+                            {
+                                "code": code,
+                                "message": str(exc)
+                                if code == "budget_exhausted"
+                                else "Consensus failed.",
+                                "usage": ledger.snapshot().to_wire(),
+                            }
+                        ),
+                    )
+                ],
+            )
 
 
 async def _handle_recall(args: dict) -> list[TextContent]:  # type: ignore[type-arg]

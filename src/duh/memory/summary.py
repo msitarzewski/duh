@@ -36,7 +36,7 @@ def select_summarizer(provider_manager: ProviderManager) -> str:
     Raises:
         InsufficientModelsError: If no models are registered.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         msg = "No models available for summarization"
         raise InsufficientModelsError(msg)
@@ -114,12 +114,9 @@ async def generate_turn_summary(
     messages = build_turn_summary_prompt(
         question, proposal, challenges, revision, decision
     )
-    provider, model_id = provider_manager.get_provider(ref)
-    response = await provider.send(
-        messages, model_id, max_tokens=max_tokens, temperature=0.3
+    response = await provider_manager.send(
+        ref, messages, max_tokens=max_tokens, temperature=0.3
     )
-    model_info = provider_manager.get_model_info(ref)
-    provider_manager.record_usage(model_info, response.usage)
     return response
 
 
@@ -145,10 +142,7 @@ async def generate_thread_summary(
     """
     ref = model_ref if model_ref is not None else select_summarizer(provider_manager)
     messages = build_thread_summary_prompt(question, decisions)
-    provider, model_id = provider_manager.get_provider(ref)
-    response = await provider.send(
-        messages, model_id, max_tokens=max_tokens, temperature=0.3
+    response = await provider_manager.send(
+        ref, messages, max_tokens=max_tokens, temperature=0.3
     )
-    model_info = provider_manager.get_model_info(ref)
-    provider_manager.record_usage(model_info, response.usage)
     return response

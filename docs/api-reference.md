@@ -47,6 +47,8 @@ Run a consensus query.
 | `panel` | list[string] | `null` | Restrict to these model refs only (e.g. `["anthropic:claude-opus-4-6", "openai:gpt-5.2"]`) |
 | `proposer` | string | `null` | Override the proposer model ref |
 | `challengers` | list[string] | `null` | Override the challenger model refs |
+| `budget` | number | `null` | Positive USD run bound; tightens a configured hard limit |
+| `token_budget` | integer | `null` | Positive combined input/output token bound; tightens a configured token limit |
 
 **Response (200):**
 
@@ -83,6 +85,7 @@ curl -X POST http://localhost:8080/api/ask \
 |--------|-------|
 | 400 | Invalid request or duh error |
 | 401 | Missing or invalid API key |
+| 402 | Run budget exhausted (`code: "budget_exhausted"` plus usage receipt) |
 | 429 | Rate limit exceeded |
 | 502 | Consensus engine error |
 | 503 | Provider error (model API unreachable) |
@@ -309,15 +312,31 @@ curl http://localhost:8080/api/cost
 
 ### GET /api/health
 
-Health check endpoint. Not authenticated.
-
-**Response (200):**
+Unauthenticated liveness and static capability metadata. It does not query providers or the database. With engine routes enabled:
 
 ```json
 {
-  "status": "ok"
+  "status": "ok",
+  "capabilities": {
+    "research_stream": {"version": 1, "path": "/ws/ask"},
+    "budgets": {
+      "usd": true,
+      "total_tokens": true,
+      "scope": "run",
+      "preflight_reservations": true,
+      "pricing_basis": "catalog",
+      "uncertain_cost_reporting": true,
+      "atomic_usage_settlement": true,
+      "tool_cost_policy": "priced_native_or_free",
+      "native_search_policy": "gemini25-grounded-prompt-v1"
+    }
+  }
 }
 ```
+
+`tool_cost_policy: "priced_native_or_free"` means a budgeted request may use locally executed tools declared `budget_safe`, or provider-native search only on a qualified priced route; every other tool is rejected before execution. `native_search_policy` names that qualified route: direct Gemini 2.5 Pro/Flash grounded prompts, whose full context and per-prompt fee are reserved before dispatch. That qualification ends on 2026-12-01, Google's announced Gemini 2.5 migration date; from then on, budgeted requests use generic search tools instead of native grounding.
+
+Without engine routes, `capabilities` is empty. This is feature discovery, not evidence of a configured provider, sufficient funds or successful inference. The separate detailed-health route can call provider health checks; it is not the free liveness contract.
 
 ---
 
@@ -378,3 +397,22 @@ When the server is running, interactive API docs are available at:
 - **Swagger UI**: `http://localhost:8080/docs`
 - **ReDoc**: `http://localhost:8080/redoc`
 - **OpenAPI JSON**: `http://localhost:8080/openapi.json`
+
+## Budget receipts
+
+`POST /api/ask` successes and execution failures include `usage` with these fields:
+
+```json
+{
+  "input_tokens": 120,
+  "output_tokens": 60,
+  "cost_usd": 0.001,
+  "uncertain_cost_usd": 0.004,
+  "exposure_cost_usd": 0.005,
+  "usage_final": false
+}
+```
+
+Execution errors use stable codes: HTTP402 `budget_exhausted`, HTTP503 `provider_failed`, HTTP502/500 `consensus_failed`, and HTTP400 `request_rejected`. Authentication or request-validation errors can occur before a run exists and need not carry usage. WebSocket completion/error messages and MCP results preserve the same receipt. Thread detail includes persisted receipt fields, nullable for legacy records. Do not treat missing usage as proof that a sent request was free.
+
+Top-level `cost` remains confirmed catalog-accounted cost. It is not total potential exposure. Clients should retain confirmed and uncertain amounts separately and require their sum for further admission. See [cost management](concepts/cost-management.md#run-admission-and-unresolved-usage-2026-11-05) for limits and tool policy.

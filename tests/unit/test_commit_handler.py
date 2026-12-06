@@ -337,9 +337,9 @@ async def test_optional_generation_propagates_cost_limit(operation):
     model = MagicMock(input_cost_per_mtok=1.0)
     provider = MagicMock(send=AsyncMock(return_value=MagicMock(content="not JSON")))
     pm = MagicMock()
-    pm.list_all_models.return_value = [model]
+    pm.list_selectable_models.return_value = [model]
     pm.get_provider.return_value = (provider, "model")
-    pm.record_usage.side_effect = CostLimitExceededError(limit=0.01, current=1.0)
+    pm.send = AsyncMock(side_effect=CostLimitExceededError(limit=0.01, current=1.0))
     function = {
         "taxonomy": _classify_decision,
         "overview": generate_overview,
@@ -347,3 +347,33 @@ async def test_optional_generation_propagates_cost_limit(operation):
     }[operation]
     with pytest.raises(CostLimitExceededError):
         await function(ctx, pm)
+
+
+@pytest.mark.parametrize("operation", ["taxonomy", "overview", "followups"])
+async def test_optional_local_response_limit_keeps_committed_decision(operation):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from duh.consensus.handlers import (
+        _classify_decision,
+        generate_followups,
+        generate_overview,
+    )
+    from duh.core.errors import ConfigError
+
+    ctx = ConsensusContext(
+        thread_id="saved", question="Question", decision="Completed reviewed decision"
+    )
+    pm = MagicMock()
+    pm.list_selectable_models.return_value = [MagicMock(input_cost_per_mtok=0.0)]
+    pm.send = AsyncMock(
+        side_effect=ConfigError("Local model reached its response limit")
+    )
+    function = {
+        "taxonomy": _classify_decision,
+        "overview": generate_overview,
+        "followups": generate_followups,
+    }[operation]
+    result = await function(ctx, pm)
+    assert result == [] if operation == "followups" else result is None
+    assert ctx.decision == "Completed reviewed decision"
+    assert pm.send.await_count == 1

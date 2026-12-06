@@ -53,6 +53,10 @@ export function QuestionInput({ onSubmit, disabled }: QuestionInputProps) {
   const [question, setQuestion] = useState('')
   const [rounds, setRounds] = useState(defaultRounds)
   const [protocol, setProtocol] = useState(defaultProtocol)
+  const [budget, setBudget] = useState('')
+  const [tokenBudget, setTokenBudget] = useState('')
+  const validBudget = !budget || (Number.isFinite(Number(budget)) && Number(budget) > 0)
+  const validTokenBudget = !tokenBudget || (Number.isSafeInteger(Number(tokenBudget)) && Number(tokenBudget) > 0)
 
   // Model selection state
   const [showModels, setShowModels] = useState(false)
@@ -100,13 +104,15 @@ export function QuestionInput({ onSubmit, disabled }: QuestionInputProps) {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!question.trim() || disabled) return
+    if (!question.trim() || disabled || !validBudget || !validTokenBudget) return
 
-    const selection: ModelSelectionOptions | undefined = hasModelSelection
+    const selection: ModelSelectionOptions | undefined = hasModelSelection || budget || tokenBudget
       ? {
           panel: panel.length > 0 ? panel : undefined,
           proposer: proposer || undefined,
           challengers: challengers.length > 0 ? challengers : undefined,
+          budget: budget ? Number(budget) : undefined,
+          token_budget: tokenBudget ? Number(tokenBudget) : undefined,
         }
       : undefined
 
@@ -133,7 +139,21 @@ export function QuestionInput({ onSubmit, disabled }: QuestionInputProps) {
         />
 
         <div className="flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-4 text-xs">
+          <div className="flex items-center gap-4 text-xs flex-wrap">
+            <label className="flex items-center gap-2 text-[var(--color-text-secondary)]">
+              <span className="font-mono">Budget ($):</span>
+              <input type="number" min="0" step="any" value={budget}
+                onChange={(e) => setBudget(e.target.value)} placeholder="Server default"
+                disabled={disabled} aria-label="Budget in dollars"
+                className="w-28 bg-[var(--color-surface-solid)] border border-[var(--color-border)] rounded px-2 py-1 text-[var(--color-text)] font-mono text-xs" />
+            </label>
+            <label className="flex items-center gap-2 text-[var(--color-text-secondary)]">
+              <span className="font-mono">Token limit:</span>
+              <input type="number" min="1" step="1" value={tokenBudget}
+                onChange={(e) => setTokenBudget(e.target.value)} placeholder="Optional"
+                disabled={disabled} aria-label="Total token limit"
+                className="w-24 bg-[var(--color-surface-solid)] border border-[var(--color-border)] rounded px-2 py-1 text-[var(--color-text)] font-mono text-xs" />
+            </label>
             <label className="flex items-center gap-2 text-[var(--color-text-secondary)]">
               <span className="font-mono">Rounds:</span>
               <select
@@ -174,7 +194,7 @@ export function QuestionInput({ onSubmit, disabled }: QuestionInputProps) {
             </button>
           </div>
 
-          <GlowButton type="submit" disabled={!question.trim() || disabled} size="sm">
+          <GlowButton type="submit" disabled={!question.trim() || disabled || !validBudget || !validTokenBudget} size="sm">
             Ask
           </GlowButton>
         </div>

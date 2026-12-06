@@ -1,10 +1,33 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { render, screen, act, fireEvent } from '@testing-library/react'
+import { QuestionInput } from '@/components/consensus/QuestionInput'
 import { ModelBadge } from '@/components/consensus/ModelBadge'
 import { ConfidenceMeter } from '@/components/consensus/ConfidenceMeter'
 import { CostTicker } from '@/components/consensus/CostTicker'
 import { StreamingText } from '@/components/consensus/StreamingText'
 import type { RoundData } from '@/stores/consensus'
+
+describe('QuestionInput budgets', () => {
+  it('submits dollar and total token limits with the question', () => {
+    const submit = vi.fn()
+    render(<QuestionInput onSubmit={submit} />)
+    fireEvent.change(screen.getByPlaceholderText('Ask a question to reach consensus...'), { target: { value: 'Question' } })
+    fireEvent.change(screen.getByLabelText('Budget in dollars'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('Total token limit'), { target: { value: '20000' } })
+    fireEvent.click(screen.getByText('Ask'))
+    expect(submit).toHaveBeenCalledWith('Question', expect.any(Number), expect.any(String), expect.objectContaining({ budget: 5, token_budget: 20000 }))
+  })
+
+  it('prevents submission with a nonpositive budget', () => {
+    const submit = vi.fn()
+    render(<QuestionInput onSubmit={submit} />)
+    fireEvent.change(screen.getByPlaceholderText('Ask a question to reach consensus...'), { target: { value: 'Question' } })
+    fireEvent.change(screen.getByLabelText('Budget in dollars'), { target: { value: '-1' } })
+    expect(screen.getByText('Ask')).toBeDisabled()
+    fireEvent.click(screen.getByText('Ask'))
+    expect(submit).not.toHaveBeenCalled()
+  })
+})
 
 // ── ModelBadge ────────────────────────────────────────────
 
@@ -105,6 +128,12 @@ describe('ConfidenceMeter', () => {
 // ── CostTicker ────────────────────────────────────────────
 
 describe('CostTicker', () => {
+  it('keeps unresolved exposure separate from confirmed cost', () => {
+    render(<CostTicker cost={0.2} usage={{ input_tokens: 0, output_tokens: 0, uncertain_cost_usd: 0.5 }} />)
+    expect(screen.getByText('0.2000')).toBeInTheDocument()
+    expect(screen.getByText('Up to $0.5000 unresolved')).toBeInTheDocument()
+  })
+
   it('renders null when cost is null', () => {
     const { container } = render(<CostTicker cost={null} />)
     expect(container.firstChild).toBeNull()

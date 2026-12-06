@@ -6,9 +6,15 @@ import logging
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, computed_field
 
-from duh.core.errors import ConsensusError, DuhError, ProviderError
+from duh.core.errors import (
+    ConsensusError,
+    CostLimitExceededError,
+    DuhError,
+    ProviderError,
+    TokenLimitExceededError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +49,26 @@ class AskRequest(BaseModel):
     panel: list[str] | None = None
     proposer: str | None = None
     challengers: list[str] | None = None
+    budget: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    token_budget: int | None = Field(default=None, gt=0, strict=True)
+    evidence_seeded: bool = Field(default=False, strict=True)
 
 
 class UsageResponse(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    uncertain_cost_usd: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def exposure_cost_usd(self) -> float:
+        return self.cost_usd + self.uncertain_cost_usd
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def usage_final(self) -> bool:
+        return self.uncertain_cost_usd == 0
 
 
 class AskResponse(BaseModel):
@@ -65,7 +85,27 @@ class AskResponse(BaseModel):
 @router.post("/ask", response_model=AskResponse)
 async def ask(body: AskRequest, request: Request) -> AskResponse | JSONResponse:
     """Run a query with an isolated ledger shared by all of its child calls."""
-    with request.app.state.provider_manager.usage_scope():
+    if request.app.state.config.local_only:
+        if (
+            body.budget is not None
+            or body.token_budget is None
+            or body.rounds != 1
+            or body.decompose
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "detail": "Local-only research requires one token-budgeted round"
+                },
+            )
+        if body.token_budget > request.app.state.config.cost.token_hard_limit:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "Request exceeds the local token limit"},
+            )
+    with request.app.state.provider_manager.usage_scope(
+        budget=body.budget, token_budget=body.token_budget
+    ):
         return await _ask_scoped(body, request)
 
 
@@ -90,23 +130,55 @@ async def _ask_scoped(body: AskRequest, request: Request) -> AskResponse | JSONR
         # Default: consensus
         return await _handle_consensus(body, config, pm, db_factory, tool_registry)
 
+    except (CostLimitExceededError, TokenLimitExceededError) as exc:
+        return JSONResponse(
+            status_code=402,
+            content={
+                "detail": str(exc),
+                "code": "budget_exhausted",
+                "usage": pm.usage_snapshot.to_wire(),
+            },
+        )
     except ProviderError as exc:
         logger.exception("Provider error during /api/ask")
         return JSONResponse(
             status_code=503,
-            content={"detail": f"Provider error: {exc}"},
+            content={
+                "detail": f"Provider error: {exc}",
+                "code": "provider_failed",
+                "usage": pm.usage_snapshot.to_wire(),
+            },
         )
     except ConsensusError as exc:
         logger.exception("Consensus error during /api/ask")
         return JSONResponse(
             status_code=502,
-            content={"detail": f"Consensus error: {exc}"},
+            content={
+                "detail": f"Consensus error: {exc}",
+                "code": "consensus_failed",
+                "usage": pm.usage_snapshot.to_wire(),
+            },
         )
     except DuhError as exc:
         logger.exception("Error during /api/ask")
         return JSONResponse(
             status_code=400,
-            content={"detail": str(exc)},
+            content={
+                "detail": str(exc),
+                "code": "request_rejected",
+                "usage": pm.usage_snapshot.to_wire(),
+            },
+        )
+
+    except Exception:
+        logger.exception("Unexpected error during /api/ask")
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "Consensus failed.",
+                "code": "consensus_failed",
+                "usage": pm.usage_snapshot.to_wire(),
+            },
         )
 
 
@@ -122,6 +194,7 @@ async def _handle_consensus(  # type: ignore[no-untyped-def]
         config,
         pm,
         options=EngineOptions(
+            evidence_seeded=body.evidence_seeded,
             panel=tuple(body.panel) if body.panel else None,
             proposer=body.proposer,
             challengers=tuple(body.challengers) if body.challengers else None,
@@ -136,11 +209,7 @@ async def _handle_consensus(  # type: ignore[no-untyped-def]
         rigor=result.rigor,
         dissent=result.dissent,
         cost=result.usage.cost_usd,
-        usage=UsageResponse(
-            input_tokens=result.usage.input_tokens,
-            output_tokens=result.usage.output_tokens,
-            cost_usd=result.usage.cost_usd,
-        ),
+        usage=UsageResponse.model_validate(result.usage.to_wire()),
         thread_id=result.thread_id or None,
         protocol_used="consensus",
     )
@@ -156,11 +225,7 @@ async def _handle_voting(body: AskRequest, config, pm) -> AskResponse:  # type: 
         confidence=result.confidence,
         rigor=result.rigor,
         cost=pm.total_cost,
-        usage=UsageResponse(
-            input_tokens=pm.total_input_tokens,
-            output_tokens=pm.total_output_tokens,
-            cost_usd=pm.total_cost,
-        ),
+        usage=UsageResponse.model_validate(pm.usage_snapshot.to_wire()),
         protocol_used="voting",
     )
 
@@ -199,11 +264,7 @@ async def _handle_decompose(body: AskRequest, config, pm) -> AskResponse:  # typ
             rigor=result.rigor,
             dissent=result.dissent,
             cost=result.usage.cost_usd,
-            usage=UsageResponse(
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
-                cost_usd=result.usage.cost_usd,
-            ),
+            usage=UsageResponse.model_validate(result.usage.to_wire()),
             protocol_used="decompose",
         )
 
@@ -216,11 +277,7 @@ async def _handle_decompose(body: AskRequest, config, pm) -> AskResponse:  # typ
         confidence=synthesis_result.confidence,
         rigor=synthesis_result.rigor,
         cost=pm.total_cost,
-        usage=UsageResponse(
-            input_tokens=pm.total_input_tokens,
-            output_tokens=pm.total_output_tokens,
-            cost_usd=pm.total_cost,
-        ),
+        usage=UsageResponse.model_validate(pm.usage_snapshot.to_wire()),
         protocol_used="decompose",
     )
 

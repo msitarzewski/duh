@@ -17,6 +17,8 @@ class ProviderConfig(BaseModel):
     """Configuration for a single LLM provider."""
 
     enabled: bool = True
+    local_only: bool = False
+    local_response_directory: str | None = None
     api_key: str | None = None
     api_key_env: str | None = None
     base_url: str | None = None
@@ -42,8 +44,11 @@ class CostConfig(BaseModel):
     """Cost tracking and limits."""
 
     warn_threshold: float = 1.00
-    hard_limit: float = 10.00
+    hard_limit: float = Field(default=10.00, ge=0, allow_inf_nan=False)
+    token_hard_limit: int = Field(default=0, ge=0, strict=True)
+    max_output_tokens: int = Field(default=32768, gt=0, strict=True)
     show_running_cost: bool = True
+    receipt_directory: str | None = None
 
 
 class DatabaseConfig(BaseModel):
@@ -64,13 +69,25 @@ class LoggingConfig(BaseModel):
     structured: bool = False
 
 
+class WebReadConfig(BaseModel):
+    """Opt-in authenticated local MCP source reader; never an arbitrary URL proxy."""
+
+    connection_file: str | None = None
+    budget_safe: bool = False
+    tool_name: str = "web_read"
+    arguments: dict[str, str] = Field(default_factory=dict)
+
+
 class WebSearchConfig(BaseModel):
     """Web search tool configuration."""
 
     backend: str = "duckduckgo"
+    engines: str = "duckduckgo,brave"
+    region: str = "us-en"
     api_key: str | None = None
     max_results: int = 5
     native: bool = True
+    mcp: WebReadConfig | None = None
 
 
 class CodeExecutionConfig(BaseModel):
@@ -85,7 +102,9 @@ class ToolsConfig(BaseModel):
     """Tool framework configuration."""
 
     enabled: bool = True
-    max_rounds: int = 5
+    max_rounds: int = Field(default=5, ge=0, strict=True)
+    research: bool = False
+    web_read: WebReadConfig = Field(default_factory=WebReadConfig)
     file_read_allowed_dir: str | None = None
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     code_execution: CodeExecutionConfig = Field(default_factory=CodeExecutionConfig)
@@ -158,6 +177,7 @@ class GeneralConfig(BaseModel):
 class DuhConfig(BaseModel):
     """Top-level configuration for duh."""
 
+    local_only: bool = False
     general: GeneralConfig = Field(default_factory=GeneralConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     cost: CostConfig = Field(default_factory=CostConfig)

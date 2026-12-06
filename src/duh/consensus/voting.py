@@ -53,15 +53,13 @@ async def _collect_vote(
     provider_manager: ProviderManager,
 ) -> VoteResult | Exception:
     """Send *question* to one model and return a VoteResult."""
-    provider, model_id = provider_manager.get_provider(model_info.model_ref)
     messages = [
         PromptMessage(role="user", content=question),
     ]
     try:
-        response: ModelResponse = await provider.send(
-            messages, model_id, temperature=0.7
+        response: ModelResponse = await provider_manager.send(
+            model_info.model_ref, messages, temperature=0.7
         )
-        provider_manager.record_usage(model_info, response.usage)
         return VoteResult(
             model_ref=model_info.model_ref,
             content=response.content,
@@ -102,9 +100,9 @@ async def _aggregate_majority(
         PromptMessage(role="system", content=system_prompt),
         PromptMessage(role="user", content=user_prompt),
     ]
-    provider, model_id = provider_manager.get_provider(strongest.model_ref)
-    response = await provider.send(messages, model_id, temperature=0.3)
-    provider_manager.record_usage(strongest, response.usage)
+    response = await provider_manager.send(
+        strongest.model_ref, messages, temperature=0.3
+    )
 
     return VotingAggregation(
         votes=tuple(votes),
@@ -143,9 +141,9 @@ async def _aggregate_weighted(
         PromptMessage(role="system", content=system_prompt),
         PromptMessage(role="user", content=user_prompt),
     ]
-    provider, model_id = provider_manager.get_provider(strongest.model_ref)
-    response = await provider.send(messages, model_id, temperature=0.3)
-    provider_manager.record_usage(strongest, response.usage)
+    response = await provider_manager.send(
+        strongest.model_ref, messages, temperature=0.3
+    )
 
     return VotingAggregation(
         votes=tuple(votes),
@@ -181,7 +179,7 @@ async def run_voting(
     Returns:
         A :class:`VotingAggregation` with the final decision.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return VotingAggregation(
             votes=(),

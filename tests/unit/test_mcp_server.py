@@ -225,6 +225,7 @@ class TestHandleAsk:
         )
         mock_pm = MagicMock()
         mock_pm.total_cost = 0.03
+        mock_pm.usage_snapshot = UsageSnapshot(cost_usd=0.03)
 
         with (
             patch("duh.config.loader.load_config", return_value=_mem_config()),
@@ -414,3 +415,42 @@ class TestMcpCliCommand:
         result = runner.invoke(cli, ["--help"])
         assert result.exit_code == 0
         assert "mcp" in result.output
+
+
+@pytest.mark.parametrize("exhaust", [False, True])
+async def test_mcp_failure_keeps_uncertain_exposure_in_structured_error(
+    monkeypatch, exhaust
+):
+    from unittest.mock import AsyncMock
+
+    from duh.core.errors import ProviderError
+    from duh.mcp.server import _handle_ask
+    from duh.providers.base import PromptMessage
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    manager = ProviderManager(cost_hard_limit=1)
+    provider = MockProvider(responses={"m": "answer"}, output_cost=1_000_000)
+    await manager.register(provider)
+    provider.send = AsyncMock(
+        side_effect=ProviderError("mock", "Synthetic uncertain call")
+    )
+
+    async def work(*args, **kwargs):
+        try:
+            await manager.send("mock:m", [PromptMessage("user", "Q")])
+        except ProviderError:
+            if not exhaust:
+                raise
+        await manager.send("mock:m", [PromptMessage("user", "Q")])
+
+    monkeypatch.setattr("duh.config.loader.load_config", _mem_config)
+    monkeypatch.setattr("duh.cli.app._setup_providers", AsyncMock(return_value=manager))
+    monkeypatch.setattr("duh.consensus.engine.run_consensus", work)
+    result = await _handle_ask({"question": "Synthetic question"})
+    assert result.isError
+    wire = json.loads(result.content[0].text)
+    assert wire["usage"]["cost_usd"] == 0
+    assert wire["usage"]["uncertain_cost_usd"] == 1
+    assert wire["usage"]["usage_final"] is False
+    assert wire["code"] == ("budget_exhausted" if exhaust else "consensus_failed")

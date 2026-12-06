@@ -10,6 +10,7 @@ from mistralai import Mistral
 from mistralai import models as mistral_models
 
 from duh.core.errors import (
+    ConfigError,
     ModelNotFoundError,
     ProviderAuthError,
     ProviderOverloadedError,
@@ -22,6 +23,8 @@ from duh.providers.base import (
     StreamChunk,
     TokenUsage,
     ToolCallData,
+    budgeted_call,
+    official_endpoint_matches,
     with_deadline,
 )
 from duh.providers.catalog import MODEL_CATALOG, PROVIDER_CAPS
@@ -97,6 +100,16 @@ class MistralProvider:
         """Whether this adapter can search natively for this model."""
         return False
 
+    def _catalog_pricing_qualified(self) -> bool:
+        """Use the SDK's effective server selection, including custom overrides."""
+        try:
+            details = self._client.sdk_configuration.get_server_details()
+            if not isinstance(details, tuple) or not details:
+                return False
+            return official_endpoint_matches(details[0], "api.mistral.ai", r"/?")
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     async def list_models(self) -> list[ModelInfo]:
         return [
             ModelInfo(
@@ -108,6 +121,7 @@ class MistralProvider:
                 max_output_tokens=m["max_output_tokens"],
                 input_cost_per_mtok=m["input_cost_per_mtok"],
                 output_cost_per_mtok=m["output_cost_per_mtok"],
+                pricing_known=self._catalog_pricing_qualified(),
             )
             for m in _KNOWN_MODELS
         ]
@@ -125,6 +139,10 @@ class MistralProvider:
         tools: list[dict[str, object]] | None = None,
         web_search: bool = False,
     ) -> ModelResponse:
+        if budgeted_call.get() and not self._catalog_pricing_qualified():
+            raise ConfigError(
+                "Budget enforcement requires catalog pricing for this provider endpoint"
+            )
         api_messages = _build_messages(messages)
 
         kwargs: dict[str, Any] = {
@@ -159,6 +177,8 @@ class MistralProvider:
                 for t in tools
             ]
 
+        if budgeted_call.get():
+            kwargs["retries"] = None
         start = time.monotonic()
         try:
             response = await self._client.chat.complete_async(**kwargs)
@@ -283,6 +303,7 @@ class MistralProvider:
                     max_output_tokens=m["max_output_tokens"],
                     input_cost_per_mtok=m["input_cost_per_mtok"],
                     output_cost_per_mtok=m["output_cost_per_mtok"],
+                    pricing_known=self._catalog_pricing_qualified(),
                 )
         # Unknown model — return generic info
         return ModelInfo(
@@ -294,4 +315,5 @@ class MistralProvider:
             max_output_tokens=4096,
             input_cost_per_mtok=0.0,
             output_cost_per_mtok=0.0,
+            pricing_known=False,
         )

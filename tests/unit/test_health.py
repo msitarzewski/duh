@@ -43,7 +43,7 @@ async def health_app():
 
 class TestHealthBasic:
     def test_health_basic(self):
-        """GET /api/health returns {"status": "ok"}."""
+        """Liveness retains status while advertising budget support."""
         from duh.api.app import create_app
         from duh.config.schema import DuhConfig
 
@@ -53,7 +53,55 @@ class TestHealthBasic:
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.get("/api/health")
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+        assert resp.json() == {
+            "status": "ok",
+            "capabilities": {
+                "budgets": {
+                    "usd": True,
+                    "total_tokens": True,
+                    "scope": "run",
+                    "preflight_reservations": True,
+                    "pricing_basis": "catalog",
+                    "uncertain_cost_reporting": True,
+                    "atomic_usage_settlement": True,
+                    "tool_cost_policy": "priced_native_or_free",
+                    "native_search_policy": "gemini25-grounded-prompt-v1",
+                },
+                "research_stream": {"version": 1, "path": "/ws/ask"},
+            },
+        }
+
+    @pytest.mark.parametrize("diagnostics", [True, False])
+    @pytest.mark.parametrize("engine_routes", [True, False])
+    def test_capabilities_follow_routes_without_probing_services(
+        self, diagnostics, engine_routes
+    ):
+        from duh.api.app import create_app
+        from duh.config.schema import DuhConfig
+
+        config = DuhConfig()
+        config.cost.hard_limit = 0
+        config.cost.token_hard_limit = 0
+        app = create_app(
+            config,
+            include_engine_routes=engine_routes,
+            include_diagnostics=diagnostics,
+            include_frontend=False,
+        )
+        app.state.db_factory = MagicMock(side_effect=AssertionError("Database probe"))
+        app.state.provider_manager = MagicMock()
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.get("/api/health")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "ok"
+        if engine_routes:
+            assert data["capabilities"]["budgets"]["usd"] is True
+            assert data["capabilities"]["budgets"]["total_tokens"] is True
+        else:
+            assert data["capabilities"] == {}
+        app.state.db_factory.assert_not_called()
+        assert not app.state.provider_manager.mock_calls
 
 
 class TestHealthDetailed:

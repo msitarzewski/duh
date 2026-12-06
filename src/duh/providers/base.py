@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import TYPE_CHECKING, ParamSpec, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, runtime_checkable
+from urllib.parse import urlsplit
 
 from duh.core.errors import ProviderError, ProviderTimeoutError
 
@@ -19,6 +22,31 @@ if TYPE_CHECKING:
 
 P = ParamSpec("P")
 T = TypeVar("T")
+
+
+def official_endpoint_matches(endpoint: object, host: str, path_pattern: str) -> bool:
+    """Match an effective SDK endpoint to qualified catalog routing, without IO."""
+    if not isinstance(endpoint, str) or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 for char in endpoint
+    ):
+        return False
+    try:
+        parsed = urlsplit(endpoint)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname == host
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+            and re.fullmatch(path_pattern, parsed.path) is not None
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+budgeted_call: ContextVar[bool] = ContextVar("duh_budgeted_call", default=False)
 
 
 def with_deadline(method: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
@@ -91,6 +119,11 @@ class ModelInfo:
     output_cost_per_mtok: float  # USD per million output tokens (0.0 for local)
     is_local: bool = False
     proposer_eligible: bool = True  # False = challenger-only (e.g. search-grounded)
+    pricing_known: bool = True
+    cached_input_cost_per_mtok: float | None = None
+    long_context_threshold: int | None = None
+    long_input_multiplier: float = 1.0
+    long_output_multiplier: float = 1.0
 
     @property
     def model_ref(self) -> str:
@@ -106,6 +139,27 @@ class TokenUsage:
     output_tokens: int
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    search_cost_usd: float = 0.0
+
+    def validate(self) -> None:
+        """Validate every counter before it can settle a paid reservation."""
+        for value in (
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError("Token usage must contain non-negative integers")
+        import math
+
+        if (
+            isinstance(self.search_cost_usd, bool)
+            or not isinstance(self.search_cost_usd, (int, float))
+            or not math.isfinite(self.search_cost_usd)
+            or self.search_cost_usd < 0
+        ):
+            raise ValueError("Search cost must be finite and non-negative")
 
     @property
     def total_tokens(self) -> int:
@@ -120,6 +174,28 @@ class Citation:
     url: str
     title: str | None = None
     snippet: str | None = None
+    # Provenance, not an assertion that a search hit was read or verified.
+    source_type: str | None = None
+
+    @staticmethod
+    def from_text(content: str) -> list[Citation]:
+        """Retain answer links as model links, never promote them to read evidence."""
+        citations = []
+        seen = set()
+        for match in re.finditer(r'https?://[^\s<>"\]\[]+', content):
+            url = match.group(0).rstrip(".,;:!?")
+            while url.endswith(")") and url.count(")") > url.count("("):
+                url = url[:-1]
+            if url not in seen:
+                seen.add(url)
+                citations.append(Citation(url=url, source_type="model_link"))
+        return citations
+
+    def to_wire(self) -> dict[str, str | None]:
+        result = {"url": self.url, "title": self.title, "snippet": self.snippet}
+        if self.source_type is not None:
+            result["source_type"] = self.source_type
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +219,9 @@ class ModelResponse:
     raw_response: object = field(default=None, repr=False)
     tool_calls: list[ToolCallData] | None = None
     citations: list[Citation] | None = None
+    cost_usd: float | None = (
+        None  # Settled call cost; tool loops sum calls, not tiers on cumulative tokens.
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,8 +237,26 @@ class StreamChunk:
 class PromptMessage:
     """A single message in a prompt sequence."""
 
-    role: str  # "system", "user", "assistant"
+    role: str  # "system", "user", "assistant", "tool"
     content: str
+    tool_calls: tuple[ToolCallData, ...] = ()
+    tool_call_id: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Lossless OpenAI-compatible history, also used for budget admission."""
+        value: dict[str, Any] = {"role": self.role, "content": self.content}
+        if self.tool_calls:
+            value["tool_calls"] = [
+                {
+                    "id": t.id,
+                    "type": "function",
+                    "function": {"name": t.name, "arguments": t.arguments},
+                }
+                for t in self.tool_calls
+            ]
+        if self.tool_call_id is not None:
+            value["tool_call_id"] = self.tool_call_id
+        return value
 
 
 @runtime_checkable

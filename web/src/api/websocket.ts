@@ -47,6 +47,12 @@ export class ConsensusWebSocket {
       if (options.modelSelection?.challengers?.length) {
         payload.challengers = options.modelSelection.challengers
       }
+      if (options.modelSelection?.budget !== undefined) {
+        payload.budget = options.modelSelection.budget
+      }
+      if (options.modelSelection?.token_budget !== undefined) {
+        payload.token_budget = options.modelSelection.token_budget
+      }
       this.ws!.send(JSON.stringify(payload))
     }
 

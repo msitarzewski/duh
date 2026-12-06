@@ -248,3 +248,11 @@ describe('ConsensusWebSocket', () => {
     expect(ws.getStatus()).toBe('idle')
   })
 })
+
+it('sends both budget limits in the execution request', () => {
+  const ws = new ConsensusWebSocket()
+  ws.connect(createOptions({ modelSelection: { budget: 5, token_budget: 20000 } }))
+  const socket = MockWebSocket.lastInstance!
+  socket.simulateOpen()
+  expect(JSON.parse(socket.send.mock.calls[0]?.[0] ?? '{}')).toMatchObject({ budget: 5, token_budget: 20000 })
+})

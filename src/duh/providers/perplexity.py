@@ -343,5 +343,6 @@ class PerplexityProvider:
             max_output_tokens=8_192,
             input_cost_per_mtok=0.0,
             output_cost_per_mtok=0.0,
+            pricing_known=False,
             proposer_eligible=False,
         )

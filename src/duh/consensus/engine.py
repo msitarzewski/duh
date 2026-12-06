@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
@@ -20,12 +21,11 @@ from duh.consensus.machine import (
     RoundResult,
 )
 from duh.core.errors import ModelNotFoundError
-from duh.providers.manager import UsageSnapshot
 
 if TYPE_CHECKING:
     from duh.config.schema import DuhConfig
     from duh.providers.base import ModelResponse
-    from duh.providers.manager import ProviderManager
+    from duh.providers.manager import ProviderManager, UsageSnapshot
     from duh.tools.registry import ToolRegistry
 
 Phase: TypeAlias = Literal["PROPOSE", "CHALLENGE", "REVISE"]
@@ -44,6 +44,9 @@ class EngineOptions:
     overview: bool = True
     followups: bool = True
     thread_id: str = ""
+    budget: float | None = None
+    token_budget: int | None = None
+    evidence_seeded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,11 +180,7 @@ class Completed:
             "rigor": result.rigor,
             "dissent": result.dissent,
             "cost": result.usage.cost_usd,
-            "usage": {
-                "input_tokens": result.usage.input_tokens,
-                "output_tokens": result.usage.output_tokens,
-                "cost_usd": result.usage.cost_usd,
-            },
+            "usage": result.usage.to_wire(),
             "overview": result.overview,
             "followups": list(result.followups) or None,
             "thread_id": result.thread_id or None,
@@ -214,14 +213,17 @@ def _contribution_usage(
         return ContributionUsage(
             round_number, role, model, 0, 0, 0.0, framing, occurrence
         )
-    try:
-        info = pm.get_model_info(model)
-        cost = (
-            usage.input_tokens * info.input_cost_per_mtok
-            + usage.output_tokens * info.output_cost_per_mtok
-        ) / 1_000_000
-    except ModelNotFoundError:
-        cost = 0.0
+    if response.cost_usd is not None:
+        cost = response.cost_usd
+    else:
+        try:
+            info = pm.get_model_info(model)
+            cost = (
+                usage.input_tokens * info.input_cost_per_mtok
+                + usage.output_tokens * info.output_cost_per_mtok
+            ) / 1_000_000
+        except ModelNotFoundError:
+            cost = 0.0
     return ContributionUsage(
         round_number,
         role,
@@ -263,19 +265,56 @@ async def run_consensus(
         if emit is not None:
             await emit(event)
 
-    with pm.usage_scope():
+    with pm.usage_scope(
+        budget=opts.budget if opts.budget is not None else config.cost.hard_limit,
+        token_budget=opts.token_budget
+        if opts.token_budget is not None
+        else config.cost.token_hard_limit,
+    ):
+        # Explicit selections fail together before a proposal can incur cost.
+        # Automatic selectors use the same policy to choose admissible models.
+        explicit = [
+            *(panel or []),
+            *([opts.proposer] if opts.proposer else []),
+            *(opts.challengers or ()),
+        ]
+        for model_ref in dict.fromkeys(explicit):
+            pm.validate_model_for_budget(model_ref)
         for _ in range(rounds):
             usage: list[ContributionUsage] = []
             sm.transition(ConsensusState.PROPOSE)
-            proposer = opts.proposer or handlers.select_proposer(pm, panel=panel)
-            await send(PhaseStarted("PROPOSE", ctx.current_round, model=proposer))
-            response = await handlers.handle_propose(
-                ctx,
-                pm,
-                proposer,
-                tool_registry=tool_registry,
-                web_search=opts.web_search,
+            reviews = (
+                len(opts.challengers)
+                if opts.challengers is not None
+                else (opts.challenger_count or 3)
             )
+            budgeted_research = (
+                tool_registry is not None
+                and tool_registry.research
+                and pm.remaining_cost is not None
+            )
+            allocation = (
+                pm.research_allocation(weight=2, remaining_weight=reviews + 3)
+                if budgeted_research
+                else nullcontext()
+            )
+            with allocation:
+                proposer = opts.proposer or handlers.select_proposer(
+                    pm,
+                    panel=panel,
+                    messages=handlers.build_propose_prompt(ctx)
+                    if budgeted_research
+                    else None,
+                )
+                await send(PhaseStarted("PROPOSE", ctx.current_round, model=proposer))
+                response = await handlers.handle_propose(
+                    ctx,
+                    pm,
+                    proposer,
+                    tool_registry=tool_registry,
+                    web_search=opts.web_search,
+                    evidence_seeded=opts.evidence_seeded,
+                )
             usage.append(
                 _contribution_usage(
                     pm, response, ctx.current_round, "proposer", proposer
@@ -287,26 +326,35 @@ async def run_consensus(
                     ctx.current_round,
                     ctx.proposal or "",
                     proposer,
-                    response.finish_reason != "stop",
+                    response.finish_reason not in {"stop", "end_turn", "stop_sequence"},
                     tuple(ctx.proposal_citations),
                 )
             )
 
             sm.transition(ConsensusState.CHALLENGE)
-            challengers = (
-                list(opts.challengers)
-                if opts.challengers is not None
-                else handlers.select_challengers(
-                    pm,
-                    proposer,
-                    panel=panel,
-                    **(
-                        {"count": opts.challenger_count}
-                        if opts.challenger_count is not None
-                        else {}
-                    ),
-                )
+            review_allocation = (
+                pm.research_allocation(weight=1, remaining_weight=reviews + 1)
+                if budgeted_research
+                else nullcontext()
             )
+            with review_allocation:
+                challengers = (
+                    list(opts.challengers)
+                    if opts.challengers is not None
+                    else handlers.select_challengers(
+                        pm,
+                        proposer,
+                        panel=panel,
+                        messages=handlers.build_challenge_prompt(ctx, framing="flaw")
+                        if budgeted_research
+                        else None,
+                        **(
+                            {"count": opts.challenger_count}
+                            if opts.challenger_count is not None
+                            else {}
+                        ),
+                    )
+                )
             await send(
                 PhaseStarted("CHALLENGE", ctx.current_round, models=tuple(challengers))
             )
@@ -330,7 +378,10 @@ async def run_consensus(
                 )
                 await send(
                     ChallengeCompleted(
-                        ctx.current_round, challenge, response.finish_reason != "stop"
+                        ctx.current_round,
+                        challenge,
+                        response.finish_reason
+                        not in {"stop", "end_turn", "stop_sequence"},
                     )
                 )
 
@@ -377,7 +428,7 @@ async def run_consensus(
                     ctx.current_round,
                     ctx.revision or "",
                     ctx.revision_model or reviser,
-                    response.finish_reason != "stop",
+                    response.finish_reason not in {"stop", "end_turn", "stop_sequence"},
                     tuple(ctx.revision_citations),
                 )
             )
@@ -405,9 +456,7 @@ async def run_consensus(
             confidence=ctx.confidence,
             rigor=ctx.rigor,
             dissent=ctx.dissent,
-            usage=UsageSnapshot(
-                pm.total_input_tokens, pm.total_output_tokens, pm.total_cost
-            ),
+            usage=pm.usage_snapshot,
             overview=ctx.overview,
             round_history=tuple(ctx.round_history),
             citations=tuple(citations),

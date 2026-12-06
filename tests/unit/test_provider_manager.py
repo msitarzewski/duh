@@ -394,3 +394,490 @@ class TestEndToEnd:
         usage = TokenUsage(input_tokens=1000, output_tokens=500)
         cost = mgr.record_usage(info, usage)
         assert cost == 0.0
+
+
+class TestBudgetAdmission:
+    async def test_caps_output_and_settles_actual_usage(self):
+        from duh.providers.base import PromptMessage
+
+        pm = ProviderManager(cost_hard_limit=0.01, max_output_tokens=20)
+        provider = MockProvider(
+            responses={"m": "answer"}, input_cost=1, output_cost=1000
+        )
+        await pm.register(provider)
+        messages = [PromptMessage("user", "Question")]
+        with pm.usage_scope() as ledger:
+            await pm.send("mock:m", messages, max_tokens=1000)
+            sent = provider.call_log[0]["max_tokens"]
+            assert 0 < sent < 20
+            assert pm.total_cost == pytest.approx(0.0011)
+            assert ledger.reserved_cost == 0
+            assert ledger.reserved_tokens == 0
+            await pm.send("mock:m", messages, max_tokens=1000)
+            assert provider.call_log[1]["max_tokens"] < sent
+
+    async def test_unaffordable_input_never_dispatches(self):
+        from duh.providers.base import PromptMessage
+
+        pm = ProviderManager(cost_hard_limit=0.00001)
+        provider = MockProvider(responses={"m": "answer"}, input_cost=1)
+        await pm.register(provider)
+        with pytest.raises(CostLimitExceededError):
+            await pm.send("mock:m", [PromptMessage("user", "Large question" * 100)])
+        assert not provider.call_log
+        assert pm.total_cost == 0
+
+    async def test_token_cap_counts_input_and_output(self):
+        from duh.core.errors import TokenLimitExceededError
+        from duh.providers.base import PromptMessage
+
+        messages = [PromptMessage("user", "Question")]
+        bound = ProviderManager.estimate_input_tokens(messages)
+        pm = ProviderManager(token_hard_limit=bound + 10)
+        provider = _make_provider(models={"m": "answer"})
+        await pm.register(provider)
+        with pm.usage_scope():
+            await pm.send("mock:m", messages, max_tokens=100)
+            assert provider.call_log[0]["max_tokens"] == 10
+            with pytest.raises(TokenLimitExceededError):
+                await pm.send("mock:m", messages)
+        assert len(provider.call_log) == 1
+
+    async def test_parallel_calls_cannot_reserve_the_same_dollars(self):
+        import asyncio
+
+        from duh.providers.base import PromptMessage
+
+        pm = ProviderManager(cost_hard_limit=1)
+        provider = MockProvider(responses={"m": "answer"}, output_cost=1_000_000)
+        await pm.register(provider)
+        original = provider.send
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def delayed(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            return await original(*args, **kwargs)
+
+        provider.send = delayed
+        with pm.usage_scope() as ledger:
+            first = asyncio.create_task(pm.send("mock:m", [PromptMessage("user", "Q")]))
+            await started.wait()
+            try:
+                with pytest.raises(CostLimitExceededError):
+                    await pm.send("mock:m", [PromptMessage("user", "Q")])
+            finally:
+                finish.set()
+                await first
+            assert pm.total_cost == 1
+            assert ledger.reserved_cost == 0
+        assert len(provider.call_log) == 1
+
+    @pytest.mark.parametrize("cancel", [False, True])
+    async def test_uncertain_failed_calls_keep_reservations(self, cancel, tmp_path):
+        import asyncio
+
+        from duh.providers.base import PromptMessage
+
+        pm = ProviderManager(
+            cost_hard_limit=1, receipt_directory=str(tmp_path / "receipts")
+        )
+        provider = MockProvider(responses={"m": "answer"}, output_cost=1_000_000)
+        await pm.register(provider)
+        started = asyncio.Event()
+
+        async def fail(*args, **kwargs):
+            started.set()
+            if cancel:
+                await asyncio.Event().wait()
+            raise RuntimeError("Provider disconnected")
+
+        provider.send = fail
+        with pm.usage_scope() as ledger:
+            task = asyncio.create_task(pm.send("mock:m", [PromptMessage("user", "Q")]))
+            await started.wait()
+            if cancel:
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+                await task
+            with pytest.raises(CostLimitExceededError):
+                await pm.send("mock:m", [PromptMessage("user", "Q")])
+            assert ledger.reserved_cost == 1
+            assert pm.total_cost == 0  # Unknown charges are not invented telemetry.
+        import json
+
+        files = list((tmp_path / "receipts").glob("*-failed.json"))
+        assert len(files) == 1
+        receipt = json.loads(files[0].read_text())
+        assert receipt["reservation_retained"] is True
+        assert receipt["error_type"] == ("CancelledError" if cancel else "RuntimeError")
+        assert "Provider disconnected" not in files[0].read_text()
+
+    async def test_nested_scopes_keep_spend_and_cannot_loosen_caps(self):
+        pm = ProviderManager(cost_hard_limit=5, token_hard_limit=1000)
+        info = _make_model_info(input_cost=1, output_cost=0)
+        with pm.usage_scope(budget=2, token_budget=500) as outer:
+            pm.record_usage(info, TokenUsage(100, 0))
+            with pm.usage_scope(budget=100, token_budget=10000) as nested:
+                assert nested is outer
+                assert pm.total_input_tokens == 100
+                assert nested.cost_limit == 2
+                assert nested.token_limit == 500
+            with pm.usage_scope(child=True):
+                pm.record_usage(info, TokenUsage(100, 0))
+            assert pm.total_input_tokens == 200
+
+    def test_estimate_includes_unicode_tools_and_schemas(self):
+        from duh.providers.base import PromptMessage
+
+        messages = [PromptMessage("user", "日本語")]
+        plain = ProviderManager.estimate_input_tokens(messages)
+        rich = ProviderManager.estimate_input_tokens(
+            messages,
+            tools=[{"name": "search", "description": "D" * 500}],
+            response_format={"type": "object", "description": "S" * 500},
+        )
+        assert rich > plain + 1000
+
+    @pytest.mark.parametrize("budget", [-1, float("nan"), float("inf"), True])
+    def test_rejects_invalid_budgets(self, budget):
+        with pytest.raises(ValueError):
+            ProviderManager(cost_hard_limit=budget)
+
+    async def test_unknown_pricing_rejected_before_dispatch(self):
+        from dataclasses import replace
+
+        from duh.core.errors import ConfigError
+        from duh.providers.base import PromptMessage
+
+        pm = ProviderManager(cost_hard_limit=5)
+        provider = _make_provider(models={"m": "answer"})
+        await pm.register(provider)
+        pm._model_index["mock:m"] = replace(
+            pm.get_model_info("mock:m"), pricing_known=False
+        )
+        with pytest.raises(ConfigError, match="known pricing"):
+            await pm.send("mock:m", [PromptMessage("user", "Q")])
+        assert not provider.call_log
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"],
+)
+@pytest.mark.parametrize("value", [True, -1, 1.5, float("nan"), float("inf")])
+async def test_invalid_usage_keeps_the_paid_call_reservation(monkeypatch, field, value):
+    from dataclasses import replace
+
+    from duh.core.errors import ProviderError
+    from duh.providers.base import PromptMessage
+
+    manager = ProviderManager(cost_hard_limit=1)
+    provider = MockProvider(responses={"m": "answer"}, input_cost=1, output_cost=1)
+    await manager.register(provider)
+    original = provider.send
+
+    async def malformed(*args, **kwargs):
+        response = await original(*args, **kwargs)
+        return replace(response, usage=replace(response.usage, **{field: value}))
+
+    monkeypatch.setattr(provider, "send", malformed)
+    with manager.usage_scope() as ledger:
+        with pytest.raises(ProviderError, match="reservation retained"):
+            await manager.send(
+                "mock:m", [PromptMessage("user", "Synthetic audit")], max_tokens=10
+            )
+        assert ledger.reserved_cost > 0
+        assert ledger.reserved_tokens > 0
+        assert ledger.cost_usd == 0
+        receipt = manager.usage_snapshot
+        assert receipt.cost_usd == 0
+        assert receipt.uncertain_cost_usd == float(ledger.reserved_cost)
+        assert receipt.exposure_cost_usd == receipt.uncertain_cost_usd
+        assert receipt.usage_final is False
+    assert manager.aggregate_usage.uncertain_cost_usd > 0
+    with pytest.raises(RuntimeError):
+        manager.reset_cost()
+
+
+@pytest.mark.parametrize("field", ["cache_read_tokens", "cache_write_tokens"])
+async def test_unpriced_cache_receipt_retains_original_exposure(monkeypatch, field):
+    from dataclasses import replace
+
+    from duh.core.errors import ProviderError
+    from duh.providers.base import PromptMessage
+
+    manager = ProviderManager(cost_hard_limit=1)
+    provider = MockProvider(responses={"m": "answer"}, input_cost=1)
+    await manager.register(provider)
+    original = provider.send
+
+    async def cached(*args, **kwargs):
+        response = await original(*args, **kwargs)
+        return replace(response, usage=replace(response.usage, **{field: 10}))
+
+    monkeypatch.setattr(provider, "send", cached)
+    with manager.usage_scope() as ledger:
+        with pytest.raises(ProviderError, match="unpriced cache"):
+            await manager.send("mock:m", [PromptMessage("user", "Q")])
+        assert ledger.reserved_cost > 0
+        assert manager.total_cost == 0
+
+
+def test_legacy_usage_snapshot_constructor_keeps_known_cost_and_final_receipt():
+    from duh.providers.manager import UsageSnapshot
+
+    snapshot = UsageSnapshot(10, 2, 0.1)
+    assert snapshot.to_wire() == {
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "cost_usd": 0.1,
+        "uncertain_cost_usd": 0.0,
+        "exposure_cost_usd": 0.1,
+        "usage_final": True,
+    }
+
+
+async def test_selectable_catalog_matches_dispatch_and_preserves_discovery():
+    from dataclasses import replace
+
+    from duh.core.errors import ConfigError
+    from duh.providers.base import PromptMessage
+
+    pm = ProviderManager()
+    await pm.register(MockProvider(provider_id="safe", responses={"plain": "fixture"}))
+    await pm.register(
+        MockProvider(provider_id="perplexity", responses={"sonar": "fixture"})
+    )
+    await pm.register(
+        MockProvider(provider_id="unpriced", responses={"plain": "fixture"})
+    )
+    pm._model_index["unpriced:plain"] = replace(
+        pm._model_index["unpriced:plain"], pricing_known=False, is_local=False
+    )
+    assert len(pm.list_selectable_models()) == 3
+    with pm.usage_scope(budget=1):
+        assert [m.model_ref for m in pm.list_selectable_models()] == ["safe:plain"]
+        assert len(pm.list_all_models()) == 3
+        for ref in ["perplexity:sonar", "unpriced:plain"]:
+            with pytest.raises(ConfigError):
+                await pm.send(
+                    ref,
+                    [PromptMessage(role="user", content="offline eligibility check")],
+                )
+    with pm.usage_scope(token_budget=1000):
+        assert {m.model_ref for m in pm.list_selectable_models()} == {
+            "safe:plain",
+            "unpriced:plain",
+        }
+    assert len(pm.list_selectable_models()) == 3
+
+
+@pytest.fixture
+def grounding_window_open(monkeypatch):
+    """Pin today inside the Gemini 2.5 native grounding qualification window."""
+    from datetime import timedelta
+
+    import duh.providers.manager as manager_module
+
+    day_before = manager_module.GEMINI_25_GROUNDING_QUALIFIED_UNTIL - timedelta(days=1)
+    monkeypatch.setattr(manager_module, "_today", lambda: day_before)
+
+
+async def test_native_grounding_reserves_injected_context_and_search_fee(
+    grounding_window_open,
+):
+    from unittest.mock import MagicMock
+
+    from duh.providers.base import PromptMessage
+    from duh.providers.google import GoogleProvider
+    from tests.unit.test_providers_google import _make_client, _make_response
+
+    response = _make_response(prompt_tokens=1000, candidate_tokens=100)
+    response.candidates[0].grounding_metadata.web_search_queries = ["primary evidence"]
+    web = MagicMock(uri="https://example.org/evidence", title="Evidence")
+    response.candidates[0].grounding_metadata.grounding_chunks = [MagicMock(web=web)]
+    client = _make_client(response)
+    provider = GoogleProvider(client=client)
+    manager = ProviderManager(cost_hard_limit=5)
+    await manager.register(provider)
+    original = client.aio.models.generate_content
+
+    async def check_reservation(**kwargs):
+        receipt = manager.usage_snapshot
+        assert receipt.uncertain_cost_usd >= 0.035 + 1_048_576 * 0.30 / 1_000_000
+        assert kwargs["config"].tools[0].google_search is not None
+        return await original(**kwargs)
+
+    client.aio.models.generate_content = check_reservation
+    with manager.usage_scope() as ledger:
+        result = await manager.send(
+            "google:gemini-2.5-flash",
+            [PromptMessage("user", "Research")],
+            web_search=True,
+            max_tokens=1024,
+        )
+        assert result.usage.search_cost_usd == pytest.approx(0.035)
+        assert ledger.cost_usd == pytest.approx(0.03555)
+        assert ledger.reserved_cost == 0
+        assert ledger.snapshot().usage_final
+        assert result.citations[0].url == "https://example.org/evidence"
+
+
+async def test_native_search_cannot_dispatch_with_only_token_price_allowance(
+    grounding_window_open,
+):
+    from duh.providers.base import PromptMessage
+    from duh.providers.google import GoogleProvider
+    from tests.unit.test_providers_google import _make_client
+
+    client = _make_client()
+    manager = ProviderManager(cost_hard_limit=0.03)
+    await manager.register(GoogleProvider(client=client))
+    with pytest.raises(CostLimitExceededError):
+        await manager.send(
+            "google:gemini-2.5-flash",
+            [PromptMessage("user", "Research")],
+            web_search=True,
+        )
+    client.aio.models.generate_content.assert_not_called()
+
+
+async def test_failed_native_search_keeps_context_and_fee_reserved(
+    grounding_window_open,
+):
+    from duh.core.errors import ProviderTimeoutError
+    from duh.providers.base import PromptMessage
+    from duh.providers.google import GoogleProvider
+    from tests.unit.test_providers_google import _make_client
+
+    client = _make_client()
+    client.aio.models.generate_content.side_effect = ProviderTimeoutError(
+        "google", "disconnected"
+    )
+    manager = ProviderManager(cost_hard_limit=5)
+    await manager.register(GoogleProvider(client=client))
+    with manager.usage_scope() as ledger:
+        with pytest.raises(ProviderTimeoutError):
+            await manager.send(
+                "google:gemini-2.5-flash",
+                [PromptMessage("user", "Research")],
+                web_search=True,
+            )
+        assert ledger.snapshot().uncertain_cost_usd > 0.035
+        assert not ledger.snapshot().usage_final
+
+
+async def test_native_grounding_qualification_expires_at_model_migration(monkeypatch):
+    from datetime import timedelta
+
+    import duh.providers.manager as manager_module
+    from duh.providers.base import PromptMessage
+    from duh.providers.google import GoogleProvider
+    from tests.unit.test_providers_google import _make_client
+
+    client = _make_client()
+    manager = ProviderManager(cost_hard_limit=5)
+    await manager.register(GoogleProvider(client=client))
+    cutoff = manager_module.GEMINI_25_GROUNDING_QUALIFIED_UNTIL
+
+    monkeypatch.setattr(manager_module, "_today", lambda: cutoff - timedelta(days=1))
+    assert manager.budgeted_native_search("google:gemini-2.5-flash")
+
+    monkeypatch.setattr(manager_module, "_today", lambda: cutoff)
+    assert not manager.budgeted_native_search("google:gemini-2.5-flash")
+    with manager.usage_scope() as ledger:
+        result = await manager.send(
+            "google:gemini-2.5-flash",
+            [PromptMessage("user", "Research")],
+            web_search=True,
+            max_tokens=64,
+        )
+        # A bounded call after the cutoff dispatches without native grounding
+        # and reserves no search fee.
+        config = client.aio.models.generate_content.call_args.kwargs["config"]
+        assert not any(tool.google_search for tool in config.tools or [])
+        assert result.usage.search_cost_usd == 0
+        assert ledger.cost_usd < 0.035
+
+
+async def test_cached_usage_settles_only_reported_cached_tokens_and_keeps_receipt(
+    tmp_path,
+):
+    import json
+
+    from openai.types.completion_usage import CompletionUsage, PromptTokensDetails
+
+    from duh.providers.base import PromptMessage
+    from duh.providers.openai import OpenAIProvider
+    from tests.unit.test_providers_openai import _make_client, _make_response
+
+    response = _make_response()
+    response.usage = CompletionUsage(
+        prompt_tokens=10000,
+        completion_tokens=1000,
+        total_tokens=11000,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=9000),
+    )
+    manager = ProviderManager(
+        cost_hard_limit=5, receipt_directory=str(tmp_path / "receipts")
+    )
+    client = _make_client(response)
+    await manager.register(OpenAIProvider(client=client))
+    with manager.usage_scope() as ledger:
+        await manager.send(
+            "openai:gpt-5.5",
+            [PromptMessage("user", "evidence " * 5000)],
+            max_tokens=2000,
+        )
+        assert ledger.cost_usd == pytest.approx(0.0395)
+        assert ledger.reserved_cost == 0
+    received = list((tmp_path / "receipts").glob("*-received.json"))
+    assert len(received) == 1
+    record = json.loads(received[0].read_text())
+    assert record["usage"]["cache_read_tokens"] == 9000
+    assert record["sdk_usage"]["prompt_tokens_details"]["cached_tokens"] == 9000
+    assert received[0].stat().st_mode & 0o777 == 0o600
+    assert "prompt_cache_key" in client.chat.completions.create.call_args.kwargs
+
+
+def test_long_context_cache_tier_and_invalid_cached_counter():
+    from duh.core.errors import ProviderError
+    from duh.providers.base import ModelCapability, ModelInfo
+
+    info = ModelInfo(
+        "openai",
+        "gpt-5.5",
+        "fixture",
+        ModelCapability.TEXT,
+        1_050_000,
+        128000,
+        5,
+        30,
+        cached_input_cost_per_mtok=0.5,
+        long_context_threshold=272000,
+        long_input_multiplier=2,
+        long_output_multiplier=1.5,
+    )
+    cost = ProviderManager._usage_cost(
+        info, TokenUsage(272001, 1000, cache_read_tokens=272000)
+    )
+    assert float(cost) == pytest.approx(0.31701)
+    with pytest.raises(ProviderError):
+        ProviderManager._usage_cost(info, TokenUsage(10, 1, cache_read_tokens=11))
+    with pytest.raises(ProviderError):
+        ProviderManager._usage_cost(info, TokenUsage(10, 1, cache_write_tokens=1))
+
+
+async def test_cold_cache_long_context_admission_never_presumes_discount():
+    from duh.providers.base import PromptMessage
+    from duh.providers.openai import OpenAIProvider
+    from tests.unit.test_providers_openai import _make_client
+
+    manager = ProviderManager(cost_hard_limit=3)
+    client = _make_client()
+    await manager.register(OpenAIProvider(client=client))
+    with pytest.raises(CostLimitExceededError):
+        await manager.send("openai:gpt-5.5", [PromptMessage("user", "x" * 300000)])
+    client.chat.completions.create.assert_not_called()

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import math
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 router = APIRouter(prefix="/api", tags=["threads"])
 
@@ -15,6 +16,8 @@ router = APIRouter(prefix="/api", tags=["threads"])
 class CitationResponse(BaseModel):
     url: str
     title: str | None = None
+    snippet: str | None = None
+    source_type: str | None = None
 
 
 class ContributionResponse(BaseModel):
@@ -44,7 +47,23 @@ class TurnResponse(BaseModel):
 class UsageSummary(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    # Legacy stored threads have no qualified exposure receipt.
+    uncertain_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def exposure_cost_usd(self) -> float | None:
+        return (
+            None
+            if self.uncertain_cost_usd is None
+            else self.cost_usd + self.uncertain_cost_usd
+        )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def usage_final(self) -> bool | None:
+        return None if self.uncertain_cost_usd is None else self.uncertain_cost_usd == 0
 
 
 class ThreadSummaryResponse(BaseModel):
@@ -160,7 +179,7 @@ def _parse_citations(raw: str | None) -> list[CitationResponse] | None:
         return None
     try:
         items = json.loads(raw)
-        return [CitationResponse(url=c["url"], title=c.get("title")) for c in items]
+        return [CitationResponse.model_validate(c) for c in items]
     except (json.JSONDecodeError, KeyError, TypeError):
         return None
 
@@ -226,6 +245,7 @@ def _build_thread_detail(thread: object) -> ThreadDetailResponse:
         for c in turn.contributions
     )
 
+    uncertain_cost: float | None = None
     usage_raw = getattr(thread, "usage_json", None)
     if usage_raw:
         import contextlib
@@ -236,6 +256,10 @@ def _build_thread_detail(thread: object) -> ThreadDetailResponse:
             total_in = int(stored.get("input_tokens", total_in))
             total_out = int(stored.get("output_tokens", total_out))
             total_cost = float(stored.get("cost_usd", total_cost))
+            if stored.get("uncertain_cost_usd") is not None:
+                candidate = float(stored["uncertain_cost_usd"])
+                if math.isfinite(candidate) and candidate >= 0:
+                    uncertain_cost = candidate
 
     summary = getattr(thread, "summary", None)
     overview = summary.summary if summary else None
@@ -252,6 +276,7 @@ def _build_thread_detail(thread: object) -> ThreadDetailResponse:
             input_tokens=total_in,
             output_tokens=total_out,
             cost_usd=total_cost,
+            uncertain_cost_usd=uncertain_cost,
         ),
     )
 

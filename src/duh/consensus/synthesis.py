@@ -158,14 +158,13 @@ async def synthesize(
         msg = "No subtask results to synthesize"
         raise ConsensusError(msg)
 
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         msg = "No models available for synthesis"
         raise ConsensusError(msg)
 
     # Use strongest model (highest output cost) for synthesis
     strongest = max(models, key=lambda m: m.output_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(strongest.model_ref)
 
     if strategy == "prioritize":
         messages = _build_prioritize_prompt(question, subtask_results)
@@ -173,17 +172,15 @@ async def synthesize(
         messages = _build_merge_prompt(question, subtask_results)
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            strongest.model_ref,
             messages,
-            model_id,
             max_tokens=4096,
             temperature=0.5,
         )
     except ProviderError as exc:
         msg = f"Synthesis model call failed: {exc}"
         raise ConsensusError(msg) from exc
-
-    provider_manager.record_usage(strongest, response.usage)
 
     # Aggregate confidence: weighted average of subtask confidences
     total_conf = sum(r.confidence for r in subtask_results)

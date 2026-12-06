@@ -37,12 +37,11 @@ async def analyze_question(
     function returns ``{"needs_refinement": false}`` so consensus can
     proceed uninterrupted.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return {"needs_refinement": False}
 
     best = max(models, key=lambda m: m.input_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(best.model_ref)
 
     prompt = (
         "You are an expert question analyst and strategic thinker. Your job "
@@ -72,9 +71,9 @@ async def analyze_question(
     )
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            best.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            model_id,
             max_tokens=500,
             temperature=0.3,
             response_format={
@@ -98,7 +97,6 @@ async def analyze_question(
                 "type": "object",
             },
         )
-        provider_manager.record_usage(best, response.usage)
         data = extract_json(response.content)
 
         if not data.get("needs_refinement"):
@@ -139,12 +137,11 @@ async def enrich_question(
     Each entry in *clarifications* has ``question`` and ``answer`` keys.
     Returns the enriched question string, or the original on failure.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return original
 
     best = max(models, key=lambda m: m.input_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(best.model_ref)
 
     qa_block = "\n".join(
         f"Q: {c['question']}\nA: {c['answer']}" for c in clarifications
@@ -162,13 +159,12 @@ async def enrich_question(
     )
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            best.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            model_id,
             max_tokens=500,
             temperature=0.3,
         )
-        provider_manager.record_usage(best, response.usage)
         enriched = response.content.strip()
         return enriched if enriched else original
     except ProviderError:

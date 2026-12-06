@@ -233,21 +233,20 @@ async def handle_decompose(
         msg = f"handle_decompose requires DECOMPOSE state, got {ctx.state.value}"
         raise ConsensusError(msg)
 
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         msg = "No models available for decomposition"
         raise ConsensusError(msg)
 
     # Use cheapest model for decomposition (utility task)
     cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(cheapest.model_ref)
 
     messages = build_decompose_prompt(ctx.question, max_subtasks=max_subtasks)
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            cheapest.model_ref,
             messages,
-            model_id,
             max_tokens=2048,
             temperature=0.3,
             response_format={
@@ -277,8 +276,6 @@ async def handle_decompose(
     except ProviderError as exc:
         msg = f"Decomposition model call failed: {exc}"
         raise ConsensusError(msg) from exc
-
-    provider_manager.record_usage(cheapest, response.usage)
 
     # Parse and validate
     try:

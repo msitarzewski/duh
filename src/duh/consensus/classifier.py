@@ -54,12 +54,11 @@ async def classify_task_type(
     Uses the cheapest model by input cost. Returns ``TaskType.UNKNOWN``
     on any failure (parse error, model error, empty model list, etc.).
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return TaskType.UNKNOWN
 
     cheapest = _cheapest_model(models)
-    provider, model_id = provider_manager.get_provider(cheapest.model_ref)
 
     messages = [
         PromptMessage(role="system", content=_SYSTEM_PROMPT),
@@ -67,9 +66,9 @@ async def classify_task_type(
     ]
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            cheapest.model_ref,
             messages,
-            model_id,
             temperature=0.0,
             response_format={
                 "additionalProperties": False,
@@ -80,7 +79,6 @@ async def classify_task_type(
                 "type": "object",
             },
         )
-        provider_manager.record_usage(cheapest, response.usage)
         data = extract_json(response.content)
         raw_type = data.get("task_type", "")
         if not isinstance(raw_type, str):

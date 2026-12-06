@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import anthropic
 
 from duh.core.errors import (
+    ConfigError,
     ModelNotFoundError,
     ProviderAuthError,
     ProviderError,
@@ -23,6 +24,8 @@ from duh.providers.base import (
     StreamChunk,
     TokenUsage,
     ToolCallData,
+    budgeted_call,
+    official_endpoint_matches,
     with_deadline,
 )
 from duh.providers.catalog import (
@@ -107,6 +110,15 @@ class AnthropicProvider:
         """Whether this adapter can search natively for this model."""
         return True
 
+    def _catalog_pricing_qualified(self) -> bool:
+        """Do not apply Anthropic's catalog rates to an overridden SDK host."""
+        try:
+            return official_endpoint_matches(
+                str(self._client.base_url), "api.anthropic.com", r"/?"
+            )
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     async def list_models(self) -> list[ModelInfo]:
         return [
             ModelInfo(
@@ -118,6 +130,7 @@ class AnthropicProvider:
                 max_output_tokens=m["max_output_tokens"],
                 input_cost_per_mtok=m["input_cost_per_mtok"],
                 output_cost_per_mtok=m["output_cost_per_mtok"],
+                pricing_known=self._catalog_pricing_qualified(),
             )
             for m in _KNOWN_MODELS
         ]
@@ -135,6 +148,10 @@ class AnthropicProvider:
         tools: list[dict[str, object]] | None = None,
         web_search: bool = False,
     ) -> ModelResponse:
+        if budgeted_call.get() and not self._catalog_pricing_qualified():
+            raise ConfigError(
+                "Budget enforcement requires catalog pricing for this provider endpoint"
+            )
         system, api_messages = _build_messages(messages)
 
         kwargs: dict[str, Any] = {
@@ -268,7 +285,12 @@ class AnthropicProvider:
         max_tokens values while still returning a complete Message
         object compatible with non-streaming response parsing.
         """
-        async with self._client.messages.stream(**kwargs) as s:
+        client = (
+            self._client.with_options(max_retries=0)
+            if budgeted_call.get()
+            else self._client
+        )
+        async with client.messages.stream(**kwargs) as s:
             return await s.get_final_message()
 
     async def stream(
@@ -343,6 +365,7 @@ class AnthropicProvider:
                     max_output_tokens=m["max_output_tokens"],
                     input_cost_per_mtok=m["input_cost_per_mtok"],
                     output_cost_per_mtok=m["output_cost_per_mtok"],
+                    pricing_known=self._catalog_pricing_qualified(),
                 )
         # Unknown model — return generic info
         return ModelInfo(
@@ -354,4 +377,5 @@ class AnthropicProvider:
             max_output_tokens=4096,
             input_cost_per_mtok=0.0,
             output_cost_per_mtok=0.0,
+            pricing_known=False,
         )

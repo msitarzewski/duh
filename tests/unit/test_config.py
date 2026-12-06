@@ -496,3 +496,19 @@ def test_function_probe():
         command, cwd=project, env=env, text=True, capture_output=True, timeout=30
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"hard_limit": -1},
+        {"hard_limit": float("nan")},
+        {"hard_limit": float("inf")},
+        {"token_hard_limit": -1},
+        {"token_hard_limit": 1.5},
+        {"max_output_tokens": 0},
+    ],
+)
+def test_budget_configuration_rejects_invalid_limits(fields):
+    with pytest.raises(ValidationError):
+        CostConfig(**fields)

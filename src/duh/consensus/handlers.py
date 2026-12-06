@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -19,7 +20,7 @@ from duh.core.errors import (
     InsufficientModelsError,
     ProviderError,
 )
-from duh.providers.base import PromptMessage
+from duh.providers.base import Citation, PromptMessage
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,8 @@ def _token_budget_note(max_tokens: int) -> str:
         f"\n\nYour response budget is approximately {max_tokens:,} tokens. "
         "Structure your answer to fit within this budget — be thorough but "
         "concise. If the topic requires extensive detail, prioritize the most "
-        "important points and ensure your response ends with a complete thought."
+        "important points and ensure your response ends with a complete thought. "
+        "Keep reasoning brief and reserve room for the complete final answer."
     )
 
 
@@ -209,6 +211,7 @@ def select_proposer(
     provider_manager: ProviderManager,
     *,
     panel: list[str] | None = None,
+    messages: list[PromptMessage] | None = None,
 ) -> str:
     """Select the strongest available model for proposing.
 
@@ -227,7 +230,7 @@ def select_proposer(
     Raises:
         InsufficientModelsError: If no eligible models remain.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         msg = "No models available for proposal"
         raise InsufficientModelsError(msg)
@@ -238,6 +241,13 @@ def select_proposer(
 
     # Exclude proposer-ineligible models
     eligible = [m for m in models if m.proposer_eligible]
+    if messages is not None:
+        affordable = [
+            m for m in eligible if provider_manager.response_affordable(m, messages)
+        ]
+        if affordable:
+            eligible = affordable
+
     if not eligible:
         msg = "No proposer-eligible models available"
         raise InsufficientModelsError(msg)
@@ -269,6 +279,7 @@ async def handle_propose(
     max_tokens: int = 32768,
     tool_registry: ToolRegistry | None = None,
     web_search: bool = False,
+    evidence_seeded: bool = False,
 ) -> ModelResponse:
     """Execute the PROPOSE phase of consensus.
 
@@ -303,8 +314,11 @@ async def handle_propose(
         msg = f"handle_propose requires PROPOSE state, got {ctx.state.value}"
         raise ConsensusError(msg)
 
+    max_tokens = provider_manager.output_token_limit(model_ref, max_tokens)
     messages = build_propose_prompt(ctx, max_tokens=max_tokens)
-    provider, model_id = provider_manager.get_provider(model_ref)
+    provider, model_id = provider_manager.get_provider(
+        model_ref, check_rate_limit=False
+    )
 
     if tool_registry is not None:
         from duh.tools.augmented_send import tool_augmented_send
@@ -314,30 +328,30 @@ async def handle_propose(
             model_id,
             messages,
             tool_registry,
+            provider_manager=provider_manager,
             max_tokens=max_tokens,
             temperature=temperature,
             web_search=web_search,
+            require_research=tool_registry.research and not evidence_seeded,
         )
         _log_tool_calls(ctx, response, "propose")
     else:
-        response = await provider.send(
+        response = await provider_manager.send(
+            model_ref,
             messages,
-            model_id,
             max_tokens=max_tokens,
             temperature=temperature,
             web_search=web_search,
         )
 
-    # Record cost
-    model_info = provider_manager.get_model_info(model_ref)
-    provider_manager.record_usage(model_info, response.usage)
-
     # Update context
+    if not response.content.strip() or response.content.strip() == "(tool calls made)":
+        raise ConsensusError("The model did not return a substantive proposal")
     ctx.proposal = response.content
     ctx.proposal_model = model_ref
     ctx.proposal_citations = [
-        {"url": c.url, "title": c.title, "snippet": c.snippet}
-        for c in (response.citations or [])
+        c.to_wire()
+        for c in (response.citations or []) + Citation.from_text(response.content)
     ]
 
     return response
@@ -381,6 +395,7 @@ def select_challengers(
     *,
     count: int = 2,
     panel: list[str] | None = None,
+    messages: list[PromptMessage] | None = None,
 ) -> list[str]:
     """Select models for the challenge phase.
 
@@ -398,7 +413,7 @@ def select_challengers(
     Raises:
         InsufficientModelsError: If no models are registered.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         msg = "No models available for challenge"
         raise InsufficientModelsError(msg)
@@ -409,6 +424,13 @@ def select_challengers(
         if not models:
             msg = "No panel models available for challenge"
             raise InsufficientModelsError(msg)
+
+    if messages is not None:
+        affordable = [
+            m for m in models if provider_manager.response_affordable(m, messages)
+        ]
+        if affordable:
+            models = affordable
 
     proposer_provider = proposer_model.split(":")[0]
 
@@ -482,8 +504,11 @@ async def _call_challenger(
 
     Returns (model_ref, framing, response).
     """
+    max_tokens = provider_manager.output_token_limit(model_ref, max_tokens)
     messages = build_challenge_prompt(ctx, framing=framing, max_tokens=max_tokens)
-    provider, model_id = provider_manager.get_provider(model_ref)
+    provider, model_id = provider_manager.get_provider(
+        model_ref, check_rate_limit=False
+    )
 
     if tool_registry is not None:
         from duh.tools.augmented_send import tool_augmented_send
@@ -493,22 +518,21 @@ async def _call_challenger(
             model_id,
             messages,
             tool_registry,
+            provider_manager=provider_manager,
             max_tokens=max_tokens,
             temperature=temperature,
             web_search=web_search,
         )
         _log_tool_calls(ctx, response, "challenge")
     else:
-        response = await provider.send(
+        response = await provider_manager.send(
+            model_ref,
             messages,
-            model_id,
             max_tokens=max_tokens,
             temperature=temperature,
             web_search=web_search,
         )
 
-    model_info = provider_manager.get_model_info(model_ref)
-    provider_manager.record_usage(model_info, response.usage)
     return model_ref, framing, response
 
 
@@ -570,21 +594,37 @@ async def handle_challenge(
         raise ConsensusError(msg)
 
     framing_order = validate_challenge_framings(framings)
+    available = provider_manager.remaining_cost
+    review_cap = (
+        available / (len(challenger_models) + 1)
+        if (
+            tool_registry is not None
+            and tool_registry.research
+            and available is not None
+        )
+        else None
+    )
 
     async def call(
         index: int, ref: str
     ) -> tuple[int, tuple[str, str, ModelResponse] | ProviderError]:
         try:
-            result = await _call_challenger(
-                ctx,
-                provider_manager,
-                ref,
-                framing_order[index % len(framing_order)],
-                temperature=temperature,
-                max_tokens=max_tokens,
-                tool_registry=tool_registry,
-                web_search=web_search,
+            allocation = (
+                provider_manager.usage_scope(child=True, budget=review_cap)
+                if review_cap is not None
+                else nullcontext()
             )
+            with allocation:
+                result = await _call_challenger(
+                    ctx,
+                    provider_manager,
+                    ref,
+                    framing_order[index % len(framing_order)],
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tool_registry=tool_registry,
+                    web_search=web_search,
+                )
             return index, result
         except ProviderError as exc:
             return index, exc
@@ -605,8 +645,9 @@ async def handle_challenge(
                 continue
             model_ref, framing, response = result
             citation_dicts = tuple(
-                {"url": c.url, "title": c.title, "snippet": c.snippet}
+                c.to_wire()
                 for c in (response.citations or [])
+                + Citation.from_text(response.content)
             )
             challenge = ChallengeResult(
                 model_ref=model_ref,
@@ -719,8 +760,11 @@ async def handle_revise(
         msg = "handle_revise requires a model_ref or proposal_model"
         raise ConsensusError(msg)
 
+    max_tokens = provider_manager.output_token_limit(reviser_ref, max_tokens)
     messages = build_revise_prompt(ctx, max_tokens=max_tokens)
-    provider, model_id = provider_manager.get_provider(reviser_ref)
+    provider, model_id = provider_manager.get_provider(
+        reviser_ref, check_rate_limit=False
+    )
 
     if tool_registry is not None:
         from duh.tools.augmented_send import tool_augmented_send
@@ -730,30 +774,29 @@ async def handle_revise(
             model_id,
             messages,
             tool_registry,
+            provider_manager=provider_manager,
             max_tokens=max_tokens,
             temperature=temperature,
             web_search=web_search,
         )
         _log_tool_calls(ctx, response, "revise")
     else:
-        response = await provider.send(
+        response = await provider_manager.send(
+            reviser_ref,
             messages,
-            model_id,
             max_tokens=max_tokens,
             temperature=temperature,
             web_search=web_search,
         )
 
-    # Record cost
-    model_info = provider_manager.get_model_info(reviser_ref)
-    provider_manager.record_usage(model_info, response.usage)
-
     # Update context
+    if not response.content.strip() or response.content.strip() == "(tool calls made)":
+        raise ConsensusError("The model did not return a substantive revision")
     ctx.revision = response.content
     ctx.revision_model = reviser_ref
     ctx.revision_citations = [
-        {"url": c.url, "title": c.title, "snippet": c.snippet}
-        for c in (response.citations or [])
+        c.to_wire()
+        for c in (response.citations or []) + Citation.from_text(response.content)
     ]
 
     return response
@@ -878,12 +921,11 @@ async def _classify_decision(
     """
     from duh.consensus.json_extract import JSONExtractionError, extract_json
 
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return None
 
     cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(cheapest.model_ref)
 
     prompt = (
         "Classify this decision into taxonomy fields. "
@@ -899,9 +941,9 @@ async def _classify_decision(
     )
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            cheapest.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            model_id,
             max_tokens=200,
             temperature=0.3,
             response_format={
@@ -924,7 +966,6 @@ async def _classify_decision(
                 "type": "object",
             },
         )
-        provider_manager.record_usage(cheapest, response.usage)
         data = extract_json(response.content)
         if data.get("intent") not in {
             "factual",
@@ -939,7 +980,7 @@ async def _classify_decision(
             "category": str(data.get("category", "")),
             "genus": str(data.get("genus", "")) if data.get("genus") else "",
         }
-    except (JSONExtractionError, ProviderError):
+    except (JSONExtractionError, ProviderError, ConfigError):
         return None
 
 
@@ -952,19 +993,18 @@ async def generate_overview(
     Uses the cheapest model with ~2000 max_tokens. Returns None on failure
     so callers can gracefully degrade.
     """
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return None
 
     cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(cheapest.model_ref)
 
     dissent_part = ""
     if ctx.dissent:
         dissent_part = f"\nDissenting view: {ctx.dissent}"
 
     prompt = (
-        "Write a concise executive overview of this consensus decision "
+        "Write an executive overview in at most 300 words of this consensus decision "
         "suitable for sharing on social media, a blog post, or LinkedIn. "
         "Cover the question asked, the key points of debate, and the "
         "conclusion reached. Write in a clear, engaging style. "
@@ -978,19 +1018,18 @@ async def generate_overview(
     )
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            cheapest.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            model_id,
             max_tokens=2000,
             temperature=0.5,
         )
-        provider_manager.record_usage(cheapest, response.usage)
         overview = response.content.strip()
         if overview:
             ctx.overview = overview
             return overview
         return None
-    except ProviderError:
+    except (ProviderError, ConfigError):
         return None
 
 
@@ -1010,12 +1049,11 @@ async def generate_followups(
     """
     import json as _json
 
-    models = provider_manager.list_all_models()
+    models = provider_manager.list_selectable_models()
     if not models:
         return []
 
     cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-    provider, model_id = provider_manager.get_provider(cheapest.model_ref)
 
     challenges_summary = ""
     for ch in ctx.challenges:
@@ -1037,9 +1075,9 @@ async def generate_followups(
     )
 
     try:
-        response = await provider.send(
+        response = await provider_manager.send(
+            cheapest.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            model_id,
             max_tokens=1000,
             temperature=0.7,
             response_format={
@@ -1051,7 +1089,6 @@ async def generate_followups(
                 "type": "object",
             },
         )
-        provider_manager.record_usage(cheapest, response.usage)
         data = _json.loads(response.content)
         if not isinstance(data, dict):
             return []
@@ -1061,5 +1098,5 @@ async def generate_followups(
             ctx.followups = followups
             return followups
         return []
-    except (ProviderError, _json.JSONDecodeError):
+    except (ProviderError, ConfigError, _json.JSONDecodeError):
         return []

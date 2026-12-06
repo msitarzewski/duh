@@ -78,9 +78,9 @@ class TestWebSearchToolExecute:
             patch.object(
                 tool,
                 "_ddg_sync_search",
-                side_effect=RuntimeError("duckduckgo-search package is required"),
+                side_effect=RuntimeError("ddgs package is required"),
             ),
-            pytest.raises(RuntimeError, match=r"duckduckgo-search"),
+            pytest.raises(RuntimeError, match=r"ddgs"),
         ):
             await tool.execute(query="test")
 
@@ -406,3 +406,326 @@ class TestToolRegistryIntegration:
         assert len(defs) == 3
         names = {d.name for d in defs}
         assert names == {"web_search", "code_execution", "file_read"}
+
+
+@pytest.mark.parametrize("backend", ["tavily", "unknown-paid-plugin"])
+async def test_budgeted_web_search_rejects_unpriced_backend_before_http(backend):
+    from unittest.mock import AsyncMock
+
+    from duh.providers.base import budgeted_call
+
+    tool = WebSearchTool(WebSearchConfig(backend=backend, api_key="synthetic-test-key"))
+    token = budgeted_call.set(True)
+    try:
+        with (
+            patch("urllib.request.urlopen") as http,
+            patch.object(tool, "_search_tavily", new_callable=AsyncMock) as tavily,
+            patch.object(tool, "_search_duckduckgo", new_callable=AsyncMock) as ddg,
+            pytest.raises(RuntimeError, match="Budgeted web search requires"),
+        ):
+            await tool.execute(query="Synthetic query")
+        http.assert_not_called()
+        tavily.assert_not_awaited()
+        ddg.assert_not_awaited()
+    finally:
+        budgeted_call.reset(token)
+
+
+async def test_budgeted_duckduckgo_search_remains_available():
+    from unittest.mock import AsyncMock
+
+    from duh.providers.base import budgeted_call
+
+    tool = WebSearchTool(WebSearchConfig(backend="duckduckgo"))
+    token = budgeted_call.set(True)
+    try:
+        with patch.object(
+            tool,
+            "_search_duckduckgo",
+            new_callable=AsyncMock,
+            return_value="Synthetic local search results",
+        ) as ddg:
+            assert (
+                await tool.execute(query="Synthetic query")
+                == "Synthetic local search results"
+            )
+        ddg.assert_awaited_once_with("Synthetic query")
+        assert tool.budget_safe
+    finally:
+        budgeted_call.reset(token)
+
+
+async def test_tavily_internal_dispatch_also_rejects_budgeted_calls_before_http():
+    from duh.providers.base import budgeted_call
+
+    tool = WebSearchTool(
+        WebSearchConfig(backend="tavily", api_key="synthetic-test-key")
+    )
+    token = budgeted_call.set(True)
+    try:
+        with (
+            patch("urllib.request.urlopen") as http,
+            pytest.raises(RuntimeError, match="Tavily is unavailable"),
+        ):
+            await tool._search_tavily("Synthetic query")
+        http.assert_not_called()
+    finally:
+        budgeted_call.reset(token)
+
+
+def test_mcp_reader_refuses_public_or_redirectable_connections(tmp_path: Path) -> None:
+    import json
+
+    from duh.tools.web_search import MCPWebReadTool
+
+    path = tmp_path / "connection.json"
+    record = {
+        "endpoint": "http://127.0.0.1:12345/mcp",
+        "token": "a" * 64,
+        "protocolVersion": "2026-07-28",
+    }
+    path.write_text(json.dumps(record))
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="private"):
+        MCPWebReadTool._connection(str(path))
+    path.chmod(0o600)
+    assert MCPWebReadTool._connection(str(path))["endpoint"] == record["endpoint"]
+    link = tmp_path / "symlink.json"
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+        MCPWebReadTool._connection(str(link))
+    for endpoint in [
+        "https://remote.example/mcp",
+        "http://localhost:12345/mcp",
+        "http://127.0.0.1:12345/mcp?redirect=other",
+        "http://user@127.0.0.1:12345/mcp",
+    ]:
+        path.write_text(json.dumps({**record, "endpoint": endpoint}))
+        with pytest.raises(ValueError, match="Invalid"):
+            MCPWebReadTool._connection(str(path))
+
+
+async def test_mcp_reader_uses_authenticated_stateless_protocol_without_token_in_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import httpx
+
+    from duh.config.schema import WebReadConfig
+    from duh.tools.web_search import MCPWebReadTool
+
+    path = tmp_path / "connection.json"
+    token = "b" * 64
+    path.write_text(
+        json.dumps(
+            {
+                "endpoint": "http://127.0.0.1:12345/mcp",
+                "token": token,
+                "protocolVersion": "2026-07-28",
+            }
+        )
+    )
+    path.chmod(0o600)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer " + token
+        assert request.headers["mcp-protocol-version"] == "2026-07-28"
+        assert request.headers["mcp-method"] == "tools/call"
+        assert request.headers["mcp-name"] == "synthetic_source_reader"
+        assert "text/event-stream" in request.headers["accept"]
+        args = json.loads(request.content)["params"]["arguments"]
+        assert args == {
+            "request_id": "synthetic",
+            "action": "read_web",
+            "url": "https://example.org/evidence",
+            "focus": "current release",
+        }
+        assert token not in request.content.decode()
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": "source-read",
+                "result": {
+                    "structuredContent": {
+                        "read": True,
+                        "url": args["url"],
+                        "snapshot_sha256": "c" * 64,
+                    }
+                },
+            },
+        )
+
+    original = httpx.AsyncClient
+
+    def client(**kwargs: object) -> httpx.AsyncClient:
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
+        return original(**kwargs, transport=httpx.MockTransport(handle))
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    tool = MCPWebReadTool(
+        WebReadConfig(
+            connection_file=str(path),
+            tool_name="synthetic_source_reader",
+            budget_safe=True,
+            arguments={"request_id": "synthetic", "action": "read_web"},
+        )
+    )
+    result = await tool.execute(
+        url="https://example.org/evidence", focus="current release"
+    )
+    assert json.loads(result)["read"] is True
+    assert token not in result
+
+
+def test_search_uses_maintained_engines_and_explicit_region() -> None:
+    with patch("ddgs.DDGS") as factory:
+        factory.return_value.__enter__.return_value.text.return_value = [
+            {
+                "title": "Synthetic primary source",
+                "href": "https://example.org/source",
+                "body": "Synthetic snippet",
+            }
+        ]
+        tool = WebSearchTool(WebSearchConfig(max_results=5))
+        result = tool._ddg_sync_search("synthetic query")
+        assert result[0]["href"] == "https://example.org/source"
+        factory.return_value.__enter__.return_value.text.assert_called_once_with(
+            "synthetic query", max_results=5, region="us-en", backend="duckduckgo,brave"
+        )
+
+
+async def test_search_catalog_preserves_each_returned_url_without_claiming_read():
+    from duh.tools.base import ToolCall
+    from duh.tools.registry import ToolRegistry
+
+    tool = WebSearchTool(WebSearchConfig(max_results=20))
+    registry = ToolRegistry()
+    registry.register(tool)
+    items = [
+        {
+            "title": f"Source {i}",
+            "href": f"https://example.org/{i}",
+            "body": f"Lead {i}",
+        }
+        for i in range(20)
+    ]
+    with patch.object(tool, "_ddg_sync_search", return_value=items):
+        result = await registry.execute(
+            ToolCall("s1", "web_search", {"query": "sources"})
+        )
+    assert len(result.citations) == 20
+    assert result.citations[19].snippet == "Lead 19"
+    assert result.citations[19].source_type == "search_result"
+    assert result.tool_call_id == "s1"
+
+
+@pytest.mark.asyncio
+async def test_private_mcp_search_retains_leads_without_leaking_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import httpx
+
+    from duh.config.schema import WebReadConfig
+    from duh.tools.web_search import MCPWebSearchTool
+
+    token = "d" * 64
+    path = tmp_path / "connection.json"
+    path.write_text(
+        json.dumps(
+            {
+                "endpoint": "http://127.0.0.1:12345/mcp",
+                "token": token,
+                "protocolVersion": "2026-07-28",
+            }
+        )
+    )
+    path.chmod(0o600)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer " + token
+        assert request.headers["mcp-name"] == "synthetic_search"
+        body = json.loads(request.content)
+        assert body["params"]["arguments"] == {
+            "request_id": "synthetic",
+            "action": "search_web",
+            "query": "synthetic original records",
+        }
+        assert token not in request.content.decode()
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "structuredContent": {
+                        "results": [
+                            {
+                                "url": "https://example.org/record",
+                                "title": "Synthetic source",
+                                "description": "Synthetic search lead only",
+                            }
+                        ]
+                    }
+                }
+            },
+        )
+
+    original = httpx.AsyncClient
+
+    def client(**kwargs: object) -> httpx.AsyncClient:
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
+        return original(**kwargs, transport=httpx.MockTransport(handle))
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    tool = MCPWebSearchTool(
+        WebReadConfig(
+            connection_file=str(path),
+            tool_name="synthetic_search",
+            budget_safe=True,
+            arguments={"request_id": "synthetic", "action": "search_web"},
+        )
+    )
+    from duh.providers.base import budgeted_call
+    from duh.tools.base import ToolCall
+    from duh.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    registry.register(tool)
+    assert registry.list_definitions()[0].budget_safe is True
+    mark = budgeted_call.set(True)
+    try:
+        result = await registry.execute(
+            ToolCall(
+                id="search-admission",
+                name="web_search",
+                arguments={"query": "synthetic original records"},
+            )
+        )
+    finally:
+        budgeted_call.reset(mark)
+    assert result.is_error is False
+    assert result.tool_call_id == "search-admission"
+    assert result.citations[0].url == "https://example.org/record"
+    assert result.citations[0].title == "Synthetic source"
+    assert result.citations[0].source_type == "search_lead"
+    assert token not in result.content
+
+
+@pytest.mark.asyncio
+async def test_private_search_requires_operator_admission_and_bounded_query() -> None:
+    from duh.config.schema import WebReadConfig
+    from duh.providers.base import budgeted_call
+    from duh.tools.web_search import MCPWebSearchTool
+
+    tool = MCPWebSearchTool(WebReadConfig(connection_file="/not-read"))
+    mark = budgeted_call.set(True)
+    try:
+        with pytest.raises(RuntimeError, match="admission"):
+            await tool.execute(query="synthetic")
+    finally:
+        budgeted_call.reset(mark)
+    for bad in [None, True, "", " " * 3, "x" * 2001]:
+        with pytest.raises(ValueError):
+            await tool.execute(query=bad)

@@ -43,6 +43,15 @@ describe('api.health', () => {
       headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
     }))
   })
+
+  it('preserves advertised budget capabilities', async () => {
+    const capabilities = { budgets: {
+      usd: true, total_tokens: true, scope: 'run',
+      preflight_reservations: true, pricing_basis: 'catalog',
+    } }
+    mockFetch.mockReturnValue(jsonResponse({ status: 'ok', capabilities }))
+    expect((await api.health()).capabilities).toEqual(capabilities)
+  })
 })
 
 describe('api.ask', () => {

@@ -75,6 +75,7 @@ def create_app(
     )
     app.state.config = config
     app.state.extra_lifespan = extra_lifespan
+    app.state.include_engine_routes = include_engine_routes
 
     # ── Middleware (Starlette runs in reverse order of addition) ──
     from fastapi.middleware.cors import CORSMiddleware
