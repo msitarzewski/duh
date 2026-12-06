@@ -46,7 +46,7 @@ PROVIDER_CAPS: dict[str, ModelCapability] = {
         | ModelCapability.JSON_MODE
         | ModelCapability.WEB_SEARCH
     ),
-    # Cloudflare Workers AI (OpenAI-compatible endpoint), e.g. Zhipu GLM
+    # Cloudflare Workers AI (OpenAI-compatible endpoint), e.g. DeepSeek V4.1 Flash
     "cloudflare": (
         ModelCapability.TEXT
         | ModelCapability.STREAMING
@@ -270,14 +270,15 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
     ],
     "cloudflare": [
         {
-            # Zhipu GLM-5.2 served on Cloudflare Workers AI. Pricing/context per
-            # the Workers AI model page (max_output not published; conservative).
-            "model_id": "@cf/zai-org/glm-5.2",
-            "display_name": "GLM-5.2 (Cloudflare)",
-            "context_window": 262_144,
+            # DeepSeek V4.1 Flash served on Cloudflare Workers AI. Replaces
+            # GLM-5.2, which Workers AI retired on 2026-11-20. Pricing/context
+            # per the Workers AI model page (max_output not published; conservative).
+            "model_id": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+            "display_name": "DeepSeek V4.1 Flash (Cloudflare)",
+            "context_window": 1_048_576,
             "max_output_tokens": 32_768,
-            "input_cost_per_mtok": 1.40,
-            "output_cost_per_mtok": 4.40,
+            "input_cost_per_mtok": 0.30,
+            "output_cost_per_mtok": 1.20,
         },
     ],
 }
