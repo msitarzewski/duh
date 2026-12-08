@@ -54,6 +54,10 @@ site/
 # Memory bank setup
 memory-bank/setup.md
 
+# Local agent state (operational logs, per-machine settings)
+.brain/
+.claude/settings.local.json
+
 # Web UI
 web/node_modules/
 web/dist/
