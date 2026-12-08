@@ -112,7 +112,9 @@ class TestWebSearchToolExecute:
 
     def test_default_config(self) -> None:
         tool = WebSearchTool()
-        assert tool._config.backend == "duckduckgo"
+        assert tool._config.backend == "auto"
+        assert tool._config.engines == "yahoo"
+        assert tool._config.brave_api_key is None
         assert tool._config.max_results == 5
 
 
@@ -592,8 +594,196 @@ def test_search_uses_maintained_engines_and_explicit_region() -> None:
         result = tool._ddg_sync_search("synthetic query")
         assert result[0]["href"] == "https://example.org/source"
         factory.return_value.__enter__.return_value.text.assert_called_once_with(
-            "synthetic query", max_results=5, region="us-en", backend="duckduckgo,brave"
+            "synthetic query", max_results=5, region="us-en", backend="yahoo"
         )
+
+
+def _brave_config(**overrides: object) -> WebSearchConfig:
+    values: dict[str, object] = {
+        "backend": "brave",
+        "brave_api_key": "synthetic-brave-key",
+        "brave_min_interval_seconds": 0,
+    }
+    values.update(overrides)
+    return WebSearchConfig(**values)
+
+
+def _http_response(payload: object):
+    import json
+    from unittest.mock import MagicMock
+
+    resp = MagicMock()
+    resp.read.return_value = json.dumps(payload).encode()
+    resp.__enter__.return_value = resp
+    return resp
+
+
+async def test_brave_search_sends_key_header_and_returns_plain_text_results():
+    from urllib.parse import parse_qs, urlsplit
+
+    tool = WebSearchTool(_brave_config(max_results=3))
+    payload = {
+        "web": {
+            "results": [
+                {
+                    "title": "Boiling &amp; <strong>point</strong>",
+                    "url": "https://example.org/boiling",
+                    "description": "Water <strong>boils</strong> at 100 &deg;C",
+                }
+            ]
+        }
+    }
+    with patch("urllib.request.urlopen", return_value=_http_response(payload)) as http:
+        result = await tool.execute_result(query="boiling point")
+
+    request = http.call_args.args[0]
+    assert request.get_header("X-subscription-token") == "synthetic-brave-key"
+    query = parse_qs(urlsplit(request.full_url).query)
+    assert query == {
+        "q": ["boiling point"],
+        "count": ["3"],
+        "country": ["US"],
+        "search_lang": ["en"],
+    }
+    assert "Boiling & point" in result.content
+    assert "URL: https://example.org/boiling" in result.content
+    assert "Water boils at 100 \u00b0C" in result.content
+    assert "synthetic-brave-key" not in result.content
+    assert [c.url for c in result.citations] == ["https://example.org/boiling"]
+
+
+def test_brave_count_is_capped_at_the_api_maximum():
+    from urllib.parse import parse_qs, urlsplit
+
+    tool = WebSearchTool(_brave_config(max_results=50, region="wt-wt"))
+    with patch(
+        "urllib.request.urlopen", return_value=_http_response({"web": {"results": []}})
+    ) as http:
+        assert tool._brave_sync_search("synthetic query") == []
+    query = parse_qs(urlsplit(http.call_args.args[0].full_url).query)
+    assert query == {"q": ["synthetic query"], "count": ["20"]}
+
+
+async def test_auto_backend_prefers_brave_when_a_key_is_set():
+    from unittest.mock import AsyncMock
+
+    tool = WebSearchTool(_brave_config(backend="auto"))
+    with (
+        patch.object(
+            tool, "_search_brave", new_callable=AsyncMock, return_value="brave"
+        ) as brave,
+        patch.object(tool, "_search_duckduckgo", new_callable=AsyncMock) as ddg,
+    ):
+        assert await tool.execute(query="synthetic query") == "brave"
+    brave.assert_awaited_once_with("synthetic query")
+    ddg.assert_not_awaited()
+
+
+async def test_auto_backend_without_a_brave_key_uses_free_scrapers():
+    from unittest.mock import AsyncMock
+
+    tool = WebSearchTool()
+    with (
+        patch.object(tool, "_search_brave", new_callable=AsyncMock) as brave,
+        patch.object(
+            tool, "_search_duckduckgo", new_callable=AsyncMock, return_value="free"
+        ) as ddg,
+    ):
+        assert await tool.execute(query="synthetic query") == "free"
+    brave.assert_not_awaited()
+    ddg.assert_awaited_once_with("synthetic query")
+
+
+async def test_auto_backend_falls_back_to_scrapers_when_brave_fails():
+    from urllib.error import HTTPError
+
+    from duh.tools import web_search
+
+    tool = WebSearchTool(_brave_config(backend="auto"))
+    rate_limited = HTTPError(
+        "https://api.search.brave.com/res/v1/web/search", 429, "Too Many", {}, None
+    )
+    fallback = [{"title": "Free", "href": "https://example.org/free", "body": "Lead"}]
+    with (
+        patch("urllib.request.urlopen", side_effect=rate_limited),
+        patch.object(tool, "_ddg_sync_search", return_value=fallback) as ddg,
+        patch.object(web_search.logger, "warning") as warn,
+    ):
+        result = await tool.execute(query="synthetic query")
+    assert "https://example.org/free" in result
+    ddg.assert_called_once_with("synthetic query")
+    warn.assert_called_once()
+    assert warn.call_args.args[1:] == ("HTTPError", "yahoo")
+    assert "synthetic-brave-key" not in repr(warn.call_args)
+
+
+async def test_brave_backend_requires_a_key():
+    tool = WebSearchTool(_brave_config(brave_api_key=None))
+    with (
+        patch("urllib.request.urlopen") as http,
+        pytest.raises(RuntimeError, match="Brave Search API key is required"),
+    ):
+        await tool.execute(query="synthetic query")
+    http.assert_not_called()
+
+
+async def test_brave_backend_surfaces_failures_without_scraping():
+    from urllib.error import URLError
+
+    tool = WebSearchTool(_brave_config())
+    with (
+        patch("urllib.request.urlopen", side_effect=URLError("offline")),
+        patch.object(tool, "_ddg_sync_search") as ddg,
+        pytest.raises(URLError),
+    ):
+        await tool.execute(query="synthetic query")
+    ddg.assert_not_called()
+
+
+@pytest.mark.parametrize("backend", ["auto", "brave"])
+async def test_budgeted_runs_may_search_through_the_operator_brave_key(backend):
+    from unittest.mock import AsyncMock
+
+    from duh.providers.base import budgeted_call
+
+    tool = WebSearchTool(_brave_config(backend=backend))
+    token = budgeted_call.set(True)
+    try:
+        with patch.object(
+            tool, "_search_brave", new_callable=AsyncMock, return_value="brave"
+        ) as brave:
+            assert await tool.execute(query="synthetic query") == "brave"
+        brave.assert_awaited_once_with("synthetic query")
+        assert tool.budget_safe
+    finally:
+        budgeted_call.reset(token)
+
+
+async def test_site_relative_redirect_links_never_reach_models_or_citations():
+    tool = WebSearchTool(WebSearchConfig(backend="duckduckgo"))
+    scraped = [
+        {"title": "Redirected", "href": "/go/v1/AbweSynthetic", "body": "Kept lead"},
+        {"title": "Direct", "href": "https://example.org/direct", "body": "Lead"},
+    ]
+    with patch.object(tool, "_ddg_sync_search", return_value=scraped):
+        result = await tool.execute_result(query="synthetic query")
+    assert "/go/v1/" not in result.content
+    assert "Kept lead" in result.content
+    assert [c.url for c in result.citations] == ["https://example.org/direct"]
+
+
+def test_request_spacer_staggers_concurrent_callers():
+    from duh.tools import web_search
+
+    spacer = web_search._RequestSpacer()
+    sleeps: list[float] = []
+    with (
+        patch.object(web_search.time, "monotonic", return_value=100.0),
+        patch.object(web_search.time, "sleep", side_effect=sleeps.append),
+    ):
+        for _ in range(3):
+            spacer.wait(1.1)
+    assert sleeps == pytest.approx([1.1, 2.2])
 
 
 async def test_search_catalog_preserves_each_returned_url_without_claiming_read():

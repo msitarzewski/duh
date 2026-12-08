@@ -81,10 +81,18 @@ class WebReadConfig(BaseModel):
 class WebSearchConfig(BaseModel):
     """Web search tool configuration."""
 
-    backend: str = "duckduckgo"
-    engines: str = "duckduckgo,brave"
+    # "auto": Brave Search API when brave_api_key is set, else (and on any Brave
+    # failure) the free ddgs scrapers in `engines`. "brave": Brave API only.
+    # "duckduckgo": ddgs scrapers only. "tavily": Tavily API (unbudgeted only).
+    backend: str = "auto"
+    engines: str = "yahoo"
     region: str = "us-en"
     api_key: str | None = None
+    # Falls back to the BRAVE_API_KEY env var. Brave fees are the operator's
+    # cost (their own key), outside any run budget.
+    brave_api_key: str | None = None
+    # Brave's free plan allows 1 request/second; paid plans can lower this.
+    brave_min_interval_seconds: float = Field(default=1.1, ge=0)
     max_results: int = 5
     native: bool = True
     mcp: WebReadConfig | None = None

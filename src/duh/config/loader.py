@@ -91,6 +91,9 @@ def _resolve_api_keys(config: DuhConfig) -> None:
     for provider in config.providers.values():
         if provider.api_key is None and provider.api_key_env:
             provider.api_key = os.environ.get(provider.api_key_env)
+    search = config.tools.web_search
+    if search.brave_api_key is None:
+        search.brave_api_key = os.environ.get("BRAVE_API_KEY") or None
 
 
 def _resolve_cloudflare(config: DuhConfig) -> None:

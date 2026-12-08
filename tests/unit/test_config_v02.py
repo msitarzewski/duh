@@ -18,8 +18,10 @@ from duh.config.schema import (
 class TestWebSearchConfig:
     def test_defaults(self) -> None:
         cfg = WebSearchConfig()
-        assert cfg.backend == "duckduckgo"
+        assert cfg.backend == "auto"
         assert cfg.api_key is None
+        assert cfg.brave_api_key is None
+        assert cfg.brave_min_interval_seconds == 1.1
         assert cfg.max_results == 5
 
 
@@ -36,7 +38,7 @@ class TestToolsConfig:
         cfg = ToolsConfig()
         assert cfg.enabled is True
         assert cfg.max_rounds == 5
-        assert cfg.web_search.backend == "duckduckgo"
+        assert cfg.web_search.backend == "auto"
         assert cfg.code_execution.enabled is False
 
 

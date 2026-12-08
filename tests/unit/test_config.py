@@ -366,6 +366,38 @@ class TestCloudflareEnv:
         assert "cloudflare" not in cfg.providers
 
 
+class TestBraveEnv:
+    def _isolate(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("DUH_CONFIG", raising=False)
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    def test_brave_key_comes_from_env(self, tmp_path, monkeypatch):
+        self._isolate(tmp_path, monkeypatch)
+        monkeypatch.setenv("BRAVE_API_KEY", "synthetic-brave-key")
+        cfg = load_config()
+        assert cfg.tools.web_search.brave_api_key == "synthetic-brave-key"
+        assert cfg.tools.web_search.backend == "auto"
+
+    def test_empty_brave_env_leaves_search_on_free_scrapers(
+        self, tmp_path, monkeypatch
+    ):
+        self._isolate(tmp_path, monkeypatch)
+        monkeypatch.setenv("BRAVE_API_KEY", "")
+        cfg = load_config()
+        assert cfg.tools.web_search.brave_api_key is None
+
+    def test_configured_brave_key_is_not_replaced_by_env(self, tmp_path, monkeypatch):
+        self._isolate(tmp_path, monkeypatch)
+        (tmp_path / "duh.toml").write_text(
+            '[tools.web_search]\nbrave_api_key = "synthetic-config-key"\n'
+        )
+        monkeypatch.setenv("BRAVE_API_KEY", "synthetic-env-key")
+        cfg = load_config()
+        assert cfg.tools.web_search.brave_api_key == "synthetic-config-key"
+
+
 @pytest.mark.parametrize("collect_only", [True, False])
 def test_collection_and_session_isolation(tmp_path, collect_only):
     """Verify isolation before collection, setup, execution, and teardown."""
