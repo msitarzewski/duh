@@ -334,7 +334,7 @@ Unauthenticated liveness and static capability metadata. It does not query provi
 }
 ```
 
-`tool_cost_policy: "priced_native_or_free"` means a budgeted request may use locally executed tools declared `budget_safe`, or provider-native search only on a qualified priced route; every other tool is rejected before execution. `native_search_policy` names that qualified route: direct Gemini 2.5 Pro/Flash grounded prompts, whose full context and per-prompt fee are reserved before dispatch. That qualification ends on 2026-12-01, Google's announced Gemini 2.5 migration date; from then on, budgeted requests use generic search tools instead of native grounding.
+`tool_cost_policy: "priced_native_or_free"` means a budgeted request may use locally executed tools declared `budget_safe`, or provider-native search only on a qualified priced route; every other tool is rejected before execution. Web search through the operator's Brave Search API key is `budget_safe`: its fees are an operator cost, outside the run budget. `native_search_policy` names that qualified route: direct Gemini 2.5 Pro/Flash grounded prompts, whose full context and per-prompt fee are reserved before dispatch. That qualification ends on 2026-12-01, Google's announced Gemini 2.5 migration date; from then on, budgeted requests use generic search tools instead of native grounding.
 
 Without engine routes, `capabilities` is empty. This is feature discovery, not evidence of a configured provider, sufficient funds or successful inference. The separate detailed-health route can call provider health checks; it is not the free liveness contract.
 

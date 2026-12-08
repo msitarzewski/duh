@@ -190,7 +190,7 @@ Enable tools globally in config:
 enabled = true
 
 [tools.web_search]
-backend = "duckduckgo"
+backend = "auto"   # Brave Search API with BRAVE_API_KEY, else free scraping
 max_results = 5
 
 [tools.code_execution]

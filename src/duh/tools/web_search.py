@@ -1,4 +1,4 @@
-"""Web search tool — searches the web via DuckDuckGo or Tavily.
+"""Web search tool — Brave Search API, ddgs scrapers, or Tavily.
 
 Provides formatted search results for augmenting consensus
 with real-time information from the web.
@@ -6,11 +6,19 @@ with real-time information from the web.
 
 from __future__ import annotations
 
+import html
+import logging
+import re
+import threading
+import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from duh.providers.base import Citation, budgeted_call
 from duh.tools.base import ToolResult
+
+logger = logging.getLogger(__name__)
 
 _search_citations: ContextVar[list[Citation] | None] = ContextVar(
     "duh_search_citations", default=None
@@ -19,9 +27,48 @@ _search_citations: ContextVar[list[Citation] | None] = ContextVar(
 if TYPE_CHECKING:
     from duh.config.schema import WebReadConfig, WebSearchConfig
 
+BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
+# Brave caps `count` at 20 results per request.
+_BRAVE_MAX_COUNT = 20
+_TAG_RE = re.compile(r"<[^>]+>")
+_REGION_RE = re.compile(r"^([a-z]{2})-([a-z]{2})$")
+
+
+class _RequestSpacer:
+    """Process-wide minimum spacing between requests to one rate-limited API.
+
+    Each caller reserves the next free slot under a lock, then sleeps outside
+    it, so concurrent searches are staggered rather than serialized.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_slot = 0.0
+
+    def wait(self, interval: float) -> None:
+        with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._next_slot)
+            self._next_slot = slot + interval
+        if slot > now:
+            time.sleep(slot - now)
+
+
+_BRAVE_SPACER = _RequestSpacer()
+
+
+def _is_absolute_http_url(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _plain_text(value: object) -> str:
+    """Brave wraps matches in <strong> and escapes entities; return plain text."""
+    return html.unescape(_TAG_RE.sub("", str(value or "")))
+
 
 class WebSearchTool:
-    """Web search tool using DuckDuckGo (default) or Tavily backend.
+    """Web search tool: Brave Search API, free ddgs scrapers, or Tavily.
 
     Implements the :class:`Tool` protocol.
     """
@@ -37,8 +84,13 @@ class WebSearchTool:
 
     @property
     def budget_safe(self) -> bool:
-        """Only the local DuckDuckGo adapter has no paid API charge."""
-        return self._config.backend == "duckduckgo"
+        """Searches never charge the run budget.
+
+        The ddgs scrapers are free. Brave Search API fees are billed to the
+        operator's own key: an operator cost, deliberately outside run budgets.
+        Tavily stays excluded from budgeted runs.
+        """
+        return self._config.backend in ("auto", "brave", "duckduckgo")
 
     @property
     def description(self) -> str:
@@ -77,14 +129,77 @@ class WebSearchTool:
 
         if budgeted_call.get() and not self.budget_safe:
             msg = (
-                "Budgeted web search requires the duckduckgo backend. "
-                "Paid or unknown search backends have no accounted cost bound."
+                "Budgeted web search requires the auto, brave or duckduckgo "
+                "backend. Tavily and unknown backends are not run-budget safe."
             )
             raise RuntimeError(msg)
 
-        if self._config.backend == "tavily":
+        backend = self._config.backend
+        if backend == "tavily":
             return await self._search_tavily(query)
+        if backend == "brave":
+            return await self._search_brave(query)
+        if backend == "auto" and self._config.brave_api_key:
+            try:
+                return await self._search_brave(query)
+            except (OSError, ValueError, RuntimeError) as exc:
+                # Never log the exception text: keep any request detail out.
+                logger.warning(
+                    "Brave Search API failed (%s); falling back to %s",
+                    type(exc).__name__,
+                    self._config.engines,
+                )
         return await self._search_duckduckgo(query)
+
+    async def _search_brave(self, query: str) -> str:
+        """Search using the Brave Search API with the operator's key."""
+        if not self._config.brave_api_key:
+            msg = "Brave Search API key is required. Set BRAVE_API_KEY."
+            raise RuntimeError(msg)
+
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        results = await loop.run_in_executor(None, self._brave_sync_search, query)
+        if not results:
+            return f"No results found for: {query}"
+        return self._format_results(results)
+
+    def _brave_sync_search(self, query: str) -> list[dict[str, str]]:
+        """Synchronous Brave Search API request (run in executor)."""
+        import json
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+
+        params: dict[str, str | int] = {
+            "q": query,
+            "count": max(1, min(self._config.max_results, _BRAVE_MAX_COUNT)),
+        }
+        region = _REGION_RE.match(self._config.region.lower())
+        if region and region.group(1) != "wt":
+            params["country"] = region.group(1).upper()
+            params["search_lang"] = region.group(2)
+        req = Request(f"{BRAVE_SEARCH_URL}?{urlencode(params)}")
+        req.add_header("Accept", "application/json")
+        req.add_header("X-Subscription-Token", str(self._config.brave_api_key))
+
+        _BRAVE_SPACER.wait(self._config.brave_min_interval_seconds)
+        with urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode())
+
+        web = data.get("web") if isinstance(data, dict) else None
+        items = web.get("results") if isinstance(web, dict) else None
+        if not isinstance(items, list):
+            return []
+        return [
+            {
+                "title": _plain_text(item.get("title")),
+                "href": str(item.get("url") or ""),
+                "body": _plain_text(item.get("description")),
+            }
+            for item in items
+            if isinstance(item, dict)
+        ]
 
     async def execute_result(self, **kwargs: Any) -> ToolResult:
         # Context-local collector: simultaneous searches never mix their catalogs.
@@ -187,6 +302,11 @@ class WebSearchTool:
         for i, r in enumerate(results, 1):
             title = r.get("title", "No title")
             url = r.get("href", "")
+            # Scraped engines can return site-relative redirects (e.g. Brave's
+            # /go/v1/...) that no model or reader can open: keep the snippet,
+            # drop the link and its citation.
+            if url and not _is_absolute_http_url(url):
+                url = ""
             snippet = r.get("body", "No description")
             collector = _search_citations.get()
             if collector is not None and url:
