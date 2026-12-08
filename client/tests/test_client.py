@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -25,7 +25,27 @@ from duh.api.routes.threads import router as threads_router
 from duh.memory.models import Base
 from duh.memory.repository import MemoryRepository
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
 # -- Helpers -------------------------------------------------------------------
+
+# Engines created by _make_app in the running test, disposed when it ends.
+_ENGINES: list[AsyncEngine] = []
+
+
+@pytest.fixture(autouse=True)
+async def _dispose_test_engines() -> AsyncIterator[None]:
+    """Close each test's SQLite engine on its own event loop.
+
+    An undisposed aiosqlite connection is finalized later, after its loop
+    has closed, and its worker thread then raises "Event loop is closed".
+    """
+    yield
+    while _ENGINES:
+        await _ENGINES.pop().dispose()
 
 
 @dataclass(frozen=True)
@@ -52,6 +72,7 @@ class FakeProviderManager:
 async def _make_app(*, provider_manager: object | None = None) -> FastAPI:
     """Create a minimal FastAPI app with in-memory DB for testing."""
     engine = create_async_engine("sqlite+aiosqlite://")
+    _ENGINES.append(engine)
 
     @event.listens_for(engine.sync_engine, "connect")
     def _enable_fks(dbapi_conn, connection_record):  # type: ignore[no-untyped-def]

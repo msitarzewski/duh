@@ -146,6 +146,21 @@ class TestShowChallenges:
         assert "mock:model-b" in out
         assert "scalability" in out
 
+    def test_shows_verdict(self) -> None:
+        display, buf = _make_display()
+        challenges = [
+            ChallengeResult(
+                model_ref="mock:model-a",
+                content="The answer gets wrong the scale.",
+                verdict="major",
+            ),
+            ChallengeResult(model_ref="mock:model-b", content="No verdict here."),
+        ]
+        display.show_challenges(challenges)
+        out = _output(buf)
+        assert "verdict: major" in out
+        assert out.count("verdict:") == 1
+
     def test_flags_sycophantic(self) -> None:
         display, buf = _make_display()
         challenges = [
@@ -234,6 +249,13 @@ class TestShowCommit:
         out = _output(buf)
         assert "COMMIT" in out
         assert "85%" in out
+
+    def test_renders_check_mark(self) -> None:
+        display, buf = _make_display()
+        display.show_commit(0.85, 1.0, None)
+        out = _output(buf)
+        assert "\u2713 COMMIT" in out
+        assert "\\u2713" not in out
 
     def test_shows_no_dissent_marker(self) -> None:
         display, buf = _make_display()

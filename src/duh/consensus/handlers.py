@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -126,6 +127,28 @@ _CHALLENGE_FRAMINGS: dict[str, str] = {
         "Your counter-argument will stress-test the recommendation."
     ),
 }
+
+# Appended to every framing: an honest overall verdict, separate from the
+# assigned critique, that COMMIT turns into panel agreement.
+_VERDICT_INSTRUCTION = (
+    "\n\nAfter your critique, end with one final line giving your honest "
+    "overall verdict on the answer you reviewed. Set your assigned role aside "
+    "for this line and judge the answer as you actually see it:\n"
+    "VERDICT: sound (the core answer is correct; only refinements needed)\n"
+    "VERDICT: minor (some errors or gaps, but the core conclusion holds)\n"
+    "VERDICT: major (significant errors; the core conclusion is doubtful)\n"
+    "VERDICT: wrong (the core conclusion is wrong)"
+)
+
+# How much each verdict supports the answer (panel agreement weights).
+VERDICT_SCORES: dict[str, float] = {
+    "sound": 1.0,
+    "minor": 0.8,
+    "major": 0.5,
+    "wrong": 0.2,
+}
+
+_VERDICT_RE = re.compile(r"\bverdict\W{0,6}(sound|minor|major|wrong)\b", re.IGNORECASE)
 
 # Ordered list for round-robin assignment
 _FRAMING_ORDER: list[str] = [
@@ -377,7 +400,10 @@ def build_challenge_prompt(
         max_tokens: Token budget communicated to the model.
     """
     system_text = _CHALLENGE_FRAMINGS.get(framing, _CHALLENGE_FRAMINGS["flaw"])
-    system = f"{_grounding_prefix()}\n\n{system_text}{_token_budget_note(max_tokens)}"
+    system = (
+        f"{_grounding_prefix()}\n\n{system_text}{_VERDICT_INSTRUCTION}"
+        f"{_token_budget_note(max_tokens)}"
+    )
     user_content = (
         f"Question: {ctx.question}\n\n"
         f"Answer from another expert (do NOT defer to this -- challenge it):\n"
@@ -484,6 +510,16 @@ def detect_sycophancy(challenge_text: str) -> bool:
     """
     opening = challenge_text[:200].lower().strip()
     return any(marker in opening for marker in _SYCOPHANCY_MARKERS)
+
+
+def parse_verdict(challenge_text: str) -> str | None:
+    """Return the challenger's overall verdict, or None if it gave none.
+
+    Takes the last ``VERDICT: <sound|minor|major|wrong>`` in the text, so
+    sources or notes a model appends after the verdict line don't hide it.
+    """
+    matches = _VERDICT_RE.findall(challenge_text)
+    return matches[-1].lower() if matches else None
 
 
 # ── CHALLENGE handler ─────────────────────────────────────────
@@ -656,6 +692,7 @@ async def handle_challenge(
                 framing=framing,
                 citations=citation_dicts,
                 occurrence=i,
+                verdict=parse_verdict(response.content),
             )
             successful[i] = (challenge, response)
             if on_result is not None:
@@ -841,6 +878,39 @@ def _domain_cap(intent: str | None) -> float:
     return DOMAIN_CAPS.get(intent, _DEFAULT_DOMAIN_CAP)
 
 
+def _panel_agreement(challenges: Sequence[ChallengeResult]) -> float | None:
+    """Average verdict score of the genuine challenges, in [0.2, 1.0].
+
+    Sycophantic challenges are excluded, as for dissent. Returns None when
+    no genuine challenge gave a verdict.
+    """
+    scores = [
+        VERDICT_SCORES[c.verdict]
+        for c in challenges
+        if not c.sycophantic and c.verdict in VERDICT_SCORES
+    ]
+    if not scores:
+        return None
+    return sum(scores) / len(scores)
+
+
+def _compute_confidence(
+    intent: str | None,
+    challenges: Sequence[ChallengeResult],
+    rigor: float,
+) -> float:
+    """Epistemic confidence: domain cap x panel agreement, at most rigor.
+
+    The domain cap bounds what any answer of this type can claim; panel
+    agreement says how far the challengers back this one. Rigor caps the
+    result when challengers deferred instead of testing the answer. With no
+    verdicts, agreement counts as full, giving ``min(domain_cap, rigor)``.
+    """
+    agreement = _panel_agreement(challenges)
+    supported = _domain_cap(intent) * (1.0 if agreement is None else agreement)
+    return round(min(supported, rigor), 4)
+
+
 def _extract_dissent(challenges: list[ChallengeResult]) -> str | None:
     """Extract dissent from non-sycophantic challenges.
 
@@ -907,8 +977,15 @@ async def handle_commit(
         # Legacy path: explicit classify without provider is a no-op
         pass
 
-    # Epistemic confidence = rigor clamped by domain ceiling
-    ctx.confidence = min(_domain_cap(intent), ctx.rigor)
+    ctx.confidence = _compute_confidence(intent, ctx.challenges, ctx.rigor)
+
+
+# Output allowances for the cheapest-model helper calls. Reasoning models
+# (gpt-5-mini) count reasoning tokens here: classification measured 220-350
+# tokens and follow-ups 625-910, so the old 200/1,000 limits returned empty
+# responses and every decision fell back to the default domain cap.
+_UTILITY_MAX_TOKENS = 2000
+_FOLLOWUP_MAX_TOKENS = 4000
 
 
 async def _classify_decision(
@@ -931,7 +1008,14 @@ async def _classify_decision(
         "Classify this decision into taxonomy fields. "
         "Return ONLY a JSON object with these fields:\n"
         '- "intent": one of "factual", "judgment", "creative", '
-        '"strategic", "technical"\n'
+        '"strategic", "technical", chosen by what the question asks:\n'
+        "  factual: a verifiable fact with one correct answer\n"
+        "  technical: how to build, choose, configure or fix technology "
+        "(e.g. which database or framework to use)\n"
+        "  creative: writing, design or other open-ended creative work\n"
+        "  judgment: values, ethics or preferences without a technical answer\n"
+        "  strategic: business or organizational direction, or bets on "
+        "uncertain future outcomes\n"
         '- "category": a short topic label (e.g. "database", '
         '"security", "architecture")\n'
         '- "genus": a more specific classification (optional, '
@@ -944,7 +1028,7 @@ async def _classify_decision(
         response = await provider_manager.send(
             cheapest.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            max_tokens=200,
+            max_tokens=_UTILITY_MAX_TOKENS,
             temperature=0.3,
             response_format={
                 "additionalProperties": False,
@@ -1078,7 +1162,7 @@ async def generate_followups(
         response = await provider_manager.send(
             cheapest.model_ref,
             [PromptMessage(role="user", content=prompt)],
-            max_tokens=1000,
+            max_tokens=_FOLLOWUP_MAX_TOKENS,
             temperature=0.7,
             response_format={
                 "additionalProperties": False,

@@ -81,6 +81,22 @@ class TestIncrementalPersister:
             assert prop.citations_json is not None
             assert "p.com" in prop.citations_json
 
+    async def test_round_saves_question_type(self) -> None:
+        from dataclasses import replace
+
+        factory = await _make_factory()
+        p = IncrementalPersister(factory, "Q?")
+        tid = await p.start()
+        taxonomy = {"intent": "factual", "category": "physics", "genus": ""}
+        await p.persist_round(replace(_round(1), taxonomy=taxonomy))
+        await p.persist_round(_round(2))
+        async with factory() as session:
+            decisions = await MemoryRepository(session).get_decisions(tid)
+        assert {(d.intent, d.category, d.genus) for d in decisions} == {
+            ("factual", "physics", None),
+            (None, None, None),
+        }
+
     async def test_finalize_completes_and_attaches_usage(self) -> None:
         factory = await _make_factory()
         p = IncrementalPersister(factory, "Q?")

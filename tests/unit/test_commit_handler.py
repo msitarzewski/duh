@@ -7,8 +7,12 @@ from typing import TYPE_CHECKING
 import pytest
 
 from duh.consensus.handlers import (
+    _FOLLOWUP_MAX_TOKENS,
+    _UTILITY_MAX_TOKENS,
+    _classify_decision,
     _compute_rigor,
     _extract_dissent,
+    generate_followups,
     handle_commit,
 )
 from duh.consensus.machine import (
@@ -172,6 +176,36 @@ class TestHandleCommit:
 
         assert ctx.rigor == 0.75
         assert ctx.confidence == 0.75  # min(0.85, 0.75) = rigor is lower
+
+    async def test_confidence_uses_challenger_verdicts(self) -> None:
+        ctx = _commit_ctx()
+        ctx.challenges = [
+            ChallengeResult("m1", "issue\nVERDICT: sound", verdict="sound"),
+            ChallengeResult("m2", "issue\nVERDICT: major", verdict="major"),
+        ]
+        await handle_commit(ctx)
+
+        assert ctx.rigor == 1.0
+        assert ctx.confidence == 0.6375  # 0.85 default cap x 0.75 agreement
+
+    async def test_classified_intent_sets_cap_and_round_taxonomy(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        ctx = _commit_ctx()
+        ctx.challenges = [
+            ChallengeResult("m1", "issue", verdict="sound"),
+            ChallengeResult("m2", "issue", verdict="minor"),
+        ]
+        taxonomy = {"intent": "technical", "category": "database", "genus": ""}
+        with patch(
+            "duh.consensus.handlers._classify_decision",
+            new_callable=AsyncMock,
+            return_value=taxonomy,
+        ):
+            await handle_commit(ctx, object())  # type: ignore[arg-type]
+
+        assert ctx.confidence == 0.81  # 0.90 technical cap x 0.9 agreement
+        assert ctx.snapshot_round().taxonomy == taxonomy
 
     async def test_dissent_preserved(self) -> None:
         ctx = _commit_ctx()
@@ -377,3 +411,44 @@ async def test_optional_local_response_limit_keeps_committed_decision(operation)
     assert result == [] if operation == "followups" else result is None
     assert ctx.decision == "Completed reviewed decision"
     assert pm.send.await_count == 1
+
+
+# ── Cheapest-model helper calls ──────────────────────────────────
+
+
+async def _cheap_pm(content: str):  # type: ignore[no-untyped-def]
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    provider = MockProvider(provider_id="cheap", responses={"mini": content})
+    pm = ProviderManager()
+    await pm.register(provider)
+    return pm, provider
+
+
+async def test_classifier_leaves_room_for_reasoning_models() -> None:
+    """Reasoning models spent all 200 tokens thinking and returned nothing."""
+    pm, provider = await _cheap_pm(
+        '{"intent": "factual", "category": "physics", "genus": null}'
+    )
+    ctx = _commit_ctx()
+    ctx.decision = ctx.revision
+
+    taxonomy = await _classify_decision(ctx, pm)
+
+    assert taxonomy == {"intent": "factual", "category": "physics", "genus": ""}
+    assert provider.call_log[-1]["max_tokens"] == _UTILITY_MAX_TOKENS
+    assert _UTILITY_MAX_TOKENS >= 1000
+    prompt = provider.call_log[-1]["messages"][0].content
+    for intent in ("factual", "technical", "creative", "judgment", "strategic"):
+        assert f"  {intent}: " in prompt  # each intent is defined for the model
+
+
+async def test_followups_leave_room_for_reasoning_models() -> None:
+    pm, provider = await _cheap_pm('{"questions": ["a?", "b?", "c?"]}')
+    ctx = _commit_ctx()
+    ctx.decision = ctx.revision
+
+    assert await generate_followups(ctx, pm) == ["a?", "b?", "c?"]
+    assert provider.call_log[-1]["max_tokens"] == _FOLLOWUP_MAX_TOKENS
+    assert _FOLLOWUP_MAX_TOKENS >= 2000

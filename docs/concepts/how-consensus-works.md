@@ -28,6 +28,7 @@ Multiple challenger models (default: 2) receive the proposal with explicit instr
 - They must not start with praise ("This is a good answer...")
 - They must identify something wrong, oversimplified, or missing
 - They must argue for an alternative when the proposal recommends approach X
+- They must end with an honest overall verdict on the answer (`VERDICT: sound`, `minor`, `major` or `wrong`), setting their assigned role aside
 
 Challengers are selected to maximize diversity -- models from different providers are preferred over same-model self-critique. Challenges run in parallel for speed.
 
@@ -55,10 +56,11 @@ CHALLENGE  -->  REVISE
 
 ### 4. COMMIT
 
-A pure extraction step (no model call):
+Commits the round. Its only model call is a short question-type classification by the cheapest model:
 
 - **Decision** = the revision text
-- **Confidence** = computed from challenge quality (0.5 to 1.0). More genuine (non-sycophantic) challenges = higher confidence, because the revision was more rigorously tested.
+- **Confidence** = the question type's ceiling multiplied by the challengers' average verdict, capped by rigor. See [Epistemic Confidence](epistemic-confidence.md).
+- **Rigor** = the share of challenges that were genuine rather than sycophantic (0.5 to 1.0).
 - **Dissent** = preserved text from genuine challenges, representing minority viewpoints that may be valuable even after revision
 
 ```

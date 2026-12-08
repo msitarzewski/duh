@@ -125,6 +125,9 @@ class ConsensusDisplay:
                 parts.append(Text())  # blank line separator
 
             header = Text(ch.model_ref, style="bold")
+            if ch.verdict:
+                header.append("  ")
+                header.append(f"verdict: {ch.verdict}", style="dim")
             if ch.sycophantic:
                 header.append("  ")
                 header.append("sycophantic", style="bold yellow")
@@ -156,7 +159,7 @@ class ConsensusDisplay:
 
     def show_commit(self, confidence: float, rigor: float, dissent: str | None) -> None:
         """Display commit result line."""
-        check = "[bold green]\\u2713[/bold green]"
+        check = "[bold green]\u2713[/bold green]"
         line = f"{check} COMMIT  Confidence: {confidence:.0%}  Rigor: {rigor:.0%}"
         if dissent is None:
             line += "  (no dissent)"
@@ -262,7 +265,7 @@ class ConsensusDisplay:
 
     def show_subtask_progress(self, subtask_result: SubtaskResult) -> None:
         """Display a completed subtask result."""
-        check = "[bold green]\\u2713[/bold green]"
+        check = "[bold green]\u2713[/bold green]"
         self._console.print(
             f"{check} [{subtask_result.label}]  "
             f"Confidence: {subtask_result.confidence:.0%}  "

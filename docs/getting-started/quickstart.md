@@ -168,7 +168,7 @@ When you ran `duh ask`, the consensus engine:
 3. **PROPOSE phase** -- Selected the strongest model (by output cost) and asked your question
 4. **CHALLENGE phase** -- Sent the proposal to 2 challenger models in parallel with forced disagreement prompts. Sycophantic responses were flagged.
 5. **REVISE phase** -- The proposer revised its answer, addressing each valid challenge
-6. **COMMIT phase** -- Extracted the final decision, computed confidence from challenge quality, and preserved dissent
+6. **COMMIT phase** -- Extracted the final decision, computed confidence from the question type and the challengers' verdicts, and preserved dissent
 7. **Convergence check** -- Compared challenges to the previous round (if any) using Jaccard word-overlap similarity. If similar enough (>= 0.7 threshold), stopped early.
 8. **Persisted** the entire thread (question, contributions, decisions) to SQLite
 
