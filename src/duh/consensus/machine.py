@@ -43,6 +43,9 @@ class ChallengeResult:
     framing: str = ""
     citations: tuple[dict[str, str | None], ...] = ()
     occurrence: int = 0
+    # The challenger's honest overall verdict on the answer it reviewed
+    # ("sound", "minor", "major" or "wrong"); None when it gave none.
+    verdict: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +63,7 @@ class RoundResult:
     dissent: str | None = None
     proposal_citations: tuple[dict[str, str | None], ...] = ()
     revision_citations: tuple[dict[str, str | None], ...] = ()
+    taxonomy: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +156,7 @@ class ConsensusContext:
             dissent=self.dissent,
             proposal_citations=tuple(self.proposal_citations),
             revision_citations=tuple(self.revision_citations),
+            taxonomy=dict(self.taxonomy) if self.taxonomy else None,
         )
 
     def _archive_round(self) -> None:

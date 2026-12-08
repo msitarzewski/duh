@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from duh.consensus.handlers import (
+    _FRAMING_ORDER,
     build_challenge_prompt,
     detect_sycophancy,
     handle_challenge,
+    parse_verdict,
     select_challengers,
 )
 from duh.consensus.machine import (
@@ -96,6 +98,14 @@ class TestBuildChallengePrompt:
         messages = build_challenge_prompt(ctx, framing="nonexistent")
         flaw_messages = build_challenge_prompt(ctx, framing="flaw")
         assert messages[0].content == flaw_messages[0].content
+
+    @pytest.mark.parametrize("framing", _FRAMING_ORDER)
+    def test_every_framing_asks_for_honest_verdict(self, framing: str) -> None:
+        ctx = _challenge_ctx()
+        system = build_challenge_prompt(ctx, framing=framing)[0].content
+        for verdict in ("sound", "minor", "major", "wrong"):
+            assert f"VERDICT: {verdict}" in system
+        assert "Set your assigned role aside" in system
 
     def test_system_has_grounding(self) -> None:
         ctx = _challenge_ctx()
@@ -369,6 +379,28 @@ class TestHandleChallenge:
         # "The proposal is sound" — both should be flagged
         assert any(c.sycophantic for c in ctx.challenges)
 
+    async def test_verdicts_parsed_onto_challenges(self) -> None:
+        from duh.providers.manager import ProviderManager
+        from tests.fixtures.providers import MockProvider
+
+        pm = ProviderManager()
+        await pm.register(
+            MockProvider(
+                provider_id="p",
+                responses={
+                    "c1": "The answer gets wrong the scale.\n\nVERDICT: major",
+                    "c2": "An alternative is SQLite.\n\n**Verdict:** Minor\n\n"
+                    "Sources: https://example.com",
+                    "c3": "A critical risk is lock-in.",
+                },
+            )
+        )
+        ctx = _challenge_ctx()
+
+        await handle_challenge(ctx, pm, ["p:c1", "p:c2", "p:c3"])
+
+        assert [c.verdict for c in ctx.challenges] == ["major", "minor", None]
+
     async def test_genuine_challenge_not_flagged(
         self, mock_provider: MockProvider
     ) -> None:
@@ -494,3 +526,34 @@ async def test_parallel_research_reviews_leave_revision_allowance():
         assert len(result) == 3
         assert ledger.reserved_cost == 0
         assert ledger.cost_usd < 0.01
+
+
+# ── Verdict parsing ──────────────────────────────────────────────
+
+
+class TestParseVerdict:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Critique.\n\nVERDICT: sound", "sound"),
+            ("Critique.\nverdict: MINOR", "minor"),
+            ("Critique.\n**VERDICT:** major", "major"),
+            ("Critique.\nVERDICT: **wrong**", "wrong"),
+            ("Critique.\nVerdict \u2014 minor (gaps only)", "minor"),
+        ],
+    )
+    def test_formats(self, text: str, expected: str) -> None:
+        assert parse_verdict(text) == expected
+
+    def test_last_verdict_wins(self) -> None:
+        text = "If the verdict: wrong were true...\n\nVERDICT: minor\n\nSources: x"
+        assert parse_verdict(text) == "minor"
+
+    def test_missing_verdict(self) -> None:
+        assert parse_verdict("The answer gets wrong the scale.") is None
+
+    def test_unknown_label(self) -> None:
+        assert parse_verdict("VERDICT: mostly fine") is None
+
+    def test_word_boundary(self) -> None:
+        assert parse_verdict("VERDICT: minority view") is None

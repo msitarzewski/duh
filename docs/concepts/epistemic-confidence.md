@@ -1,18 +1,27 @@
 # Epistemic Confidence
 
-duh uses a two-dimensional confidence system that separates the quality of the deliberation process (**rigor**) from the theoretical limits of the question domain (**domain cap**). The final **confidence** score reflects both.
+duh's confidence score combines three things: how far the challenging models back the answer (**panel agreement**), the theoretical limits of the question domain (**domain cap**), and whether the challengers actually tested the answer (**rigor**).
 
 ## Key concepts
 
+### Panel agreement
+
+Each challenger is told to find problems with the answer, so the critique alone says little about whether the answer holds up. After its critique, each challenger therefore sets its assigned role aside and ends with an honest overall verdict on the answer it reviewed:
+
+| Verdict | Meaning | Score |
+|---------|---------|-------|
+| `VERDICT: sound` | The core answer is correct; only refinements needed | 1.0 |
+| `VERDICT: minor` | Some errors or gaps, but the core conclusion holds | 0.8 |
+| `VERDICT: major` | Significant errors; the core conclusion is doubtful | 0.5 |
+| `VERDICT: wrong` | The core conclusion is wrong | 0.2 |
+
+Panel agreement is the average score of the challengers' verdicts. Challenges flagged as sycophantic are left out, and so are challengers that gave no verdict. The verdict line stays in the challenge text, so the reviser and the reader see it; the CLI also shows it next to the challenger's name.
+
+The verdicts rate the answer the challengers reviewed: in a one-round run, that is the first proposal. The final revision addresses their challenges, so a low agreement score means the models disagreed about the answer, not that the revision ignored them.
+
 ### Rigor
 
-Rigor measures how well the consensus process challenged the answer. It ranges from 0.5 to 1.0 and is computed during the COMMIT phase based on:
-
-- How substantive the challenges were
-- Whether the revision addressed the challenges
-- Whether multiple rounds of deliberation improved the answer
-
-A high rigor score means the answer survived meaningful scrutiny. A low rigor score means the challenges were weak or the proposer didn't adequately respond.
+Rigor checks whether the challengers actually tested the answer. It ranges from 0.5 to 1.0: the share of challenges that were genuine rather than sycophantic (see [sycophancy detection](how-consensus-works.md#2-challenge)), scaled so that all-genuine challenges give 1.0 and all-sycophantic ones give 0.5.
 
 ### Domain caps
 
@@ -32,14 +41,22 @@ Not all questions can be answered with equal certainty. duh classifies each ques
 The final confidence score is:
 
 ```
-confidence = min(domain_cap(intent), rigor)
+confidence = min(domain_cap(intent) * panel_agreement, rigor)
 ```
 
-This means even a perfect deliberation process can't claim 95% confidence on a strategic question -- the domain cap limits it to 70%.
+For example:
+
+| Question type | Verdicts | Confidence |
+|---------------|----------|------------|
+| Technical | sound, minor | 0.90 × 0.9 = 81% |
+| Factual | sound, sound | 0.95 × 1.0 = 95% |
+| Strategic | minor, major | 0.70 × 0.65 = 46% |
+
+Even unanimous agreement can't claim more than 70% confidence on a strategic question: the domain cap limits it. When no challenger gives a verdict, panel agreement counts as full and confidence is `min(domain_cap, rigor)`.
 
 ### Intent classification
 
-During the COMMIT phase, duh classifies the question's intent using a taxonomy. The classification determines which domain cap applies. Examples:
+During the COMMIT phase, the cheapest available model classifies the question's intent. The classification determines which domain cap applies, and the intent, category and genus are saved with the decision. If classification fails, the default cap applies. Examples:
 
 - "What year was Python released?" -- factual (cap: 0.95)
 - "Should I use PostgreSQL or MongoDB?" -- technical (cap: 0.90)

@@ -139,7 +139,7 @@ Shows the proposer's model reference and initial answer.
 
 ### Challenges (yellow panel)
 
-Shows each challenger's model reference and challenge text. Sycophantic challenges are flagged with a yellow "sycophantic" label.
+Shows each challenger's model reference, its overall verdict (for example `verdict: minor`) and its challenge text. Sycophantic challenges are flagged with a yellow "sycophantic" label.
 
 ### Revision (blue panel)
 

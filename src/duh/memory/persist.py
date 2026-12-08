@@ -172,6 +172,7 @@ class IncrementalPersister:
                 rr.revision,
                 citations_json=_citations_json(rr.revision_citations),
             )
+            taxonomy = rr.taxonomy or {}
             await repo.save_decision(
                 turn.id,
                 self.thread_id,
@@ -179,6 +180,9 @@ class IncrementalPersister:
                 rr.confidence,
                 rigor=rr.rigor,
                 dissent=rr.dissent,
+                intent=taxonomy.get("intent") or None,
+                category=taxonomy.get("category") or None,
+                genus=taxonomy.get("genus") or None,
             )
             await session.commit()
 
