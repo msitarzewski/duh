@@ -114,7 +114,7 @@ Provider configuration is a dictionary keyed by provider name. Default providers
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `host` | str | `"127.0.0.1"` | Host to bind the API server to. Use `"0.0.0.0"` to listen on all interfaces. |
-| `port` | int | `8080` | Port to bind the API server to. |
+| `port` | int | `8484` | Port to bind the API server to. |
 | `cors_origins` | list[str] | `["http://localhost:3000"]` | Allowed CORS origins. |
 | `rate_limit` | int | `60` | Max requests per API key per window. |
 | `rate_limit_window` | int | `60` | Rate limit window in seconds. |

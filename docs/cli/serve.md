@@ -19,7 +19,7 @@ See [REST API Reference](../api-reference.md) for full endpoint documentation.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `--host` | str | From config (`127.0.0.1`) | Host to bind to. Use `0.0.0.0` to listen on all interfaces. |
-| `--port` | int | From config (`8080`) | Port to bind to. |
+| `--port` | int | From config (`8484`) | Port to bind to. |
 | `--reload` | flag | `false` | Enable auto-reload for development. Restarts the server when source files change. |
 
 ## Examples
@@ -55,7 +55,7 @@ Server settings are in the `[api]` section of your config file:
 ```toml
 [api]
 host = "127.0.0.1"
-port = 8080
+port = 8484
 cors_origins = ["http://localhost:3000"]
 rate_limit = 60         # requests per minute per API key
 rate_limit_window = 60  # window in seconds
@@ -67,8 +67,8 @@ See [Config Reference](../reference/config-reference.md#api) for all options.
 
 When running, the server provides interactive API documentation:
 
-- **Swagger UI**: `http://localhost:8080/docs`
-- **ReDoc**: `http://localhost:8080/redoc`
+- **Swagger UI**: `http://localhost:8484/docs`
+- **ReDoc**: `http://localhost:8484/redoc`
 
 ## Related
 
