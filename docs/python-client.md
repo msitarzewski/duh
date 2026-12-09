@@ -19,7 +19,7 @@ python -m pip install "git+https://github.com/msitarzewski/duh.git#subdirectory=
 ```python
 from duh_client import DuhClient
 
-async with DuhClient("http://localhost:8080", api_key="your-key") as client:
+async with DuhClient("http://localhost:8484", api_key="your-key") as client:
     result = await client.ask("What is the best auth strategy?")
     print(result.decision)
     print(f"Confidence: {result.confidence:.0%}")
@@ -31,7 +31,7 @@ async with DuhClient("http://localhost:8080", api_key="your-key") as client:
 ```python
 from duh_client import DuhClient
 
-client = DuhClient("http://localhost:8080")
+client = DuhClient("http://localhost:8484")
 result = client.ask_sync("Compare REST vs GraphQL")
 print(result.decision)
 ```
@@ -40,7 +40,7 @@ print(result.decision)
 
 ```python
 DuhClient(
-    base_url="http://localhost:8080",  # Server URL
+    base_url="http://localhost:8484",  # Server URL
     api_key=None,                       # Optional API key
     timeout=120.0,                      # Request timeout in seconds
 )
@@ -182,7 +182,7 @@ import asyncio
 from duh_client import DuhClient
 
 async def main():
-    async with DuhClient("http://localhost:8080") as client:
+    async with DuhClient("http://localhost:8484") as client:
         # Check health
         if not await client.health():
             print("Server is not running")

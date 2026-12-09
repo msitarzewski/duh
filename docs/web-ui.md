@@ -17,7 +17,7 @@ The web UI is a single-page application (SPA) built with:
 
 **How it's served**: FastAPI mounts the `web/dist/` directory as static files with an SPA fallback. Every request that doesn't match `/api/*`, `/ws/*`, or a static asset returns `index.html`, so client-side routing works without server configuration. See `src/duh/api/app.py:95-136` for the mount logic.
 
-**API communication**: The frontend calls the same REST API documented in the [REST API Reference](api-reference.md). In production, API requests go to the same origin. In development, Vite proxies `/api` and `/ws` to the backend at `localhost:8080`.
+**API communication**: The frontend calls the same REST API documented in the [REST API Reference](api-reference.md). In production, API requests go to the same origin. In development, Vite proxies `/api` and `/ws` to the backend at `localhost:8484`.
 
 ## Pages
 

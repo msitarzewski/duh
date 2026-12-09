@@ -86,7 +86,7 @@ duh feedback <thread-id> partial    # Decision was partially correct
 
 **API**:
 ```bash
-curl -X POST http://localhost:8080/api/feedback \
+curl -X POST http://localhost:8484/api/feedback \
   -H "Content-Type: application/json" \
   -d '{"thread_id": "abc123", "result": "success"}'
 ```

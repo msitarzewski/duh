@@ -7,7 +7,7 @@ Monitor duh with Prometheus metrics, health checks, and alerting.
 ### Basic health
 
 ```bash
-curl http://localhost:8080/api/health
+curl http://localhost:8484/api/health
 ```
 
 ```json
@@ -19,7 +19,7 @@ This endpoint returns immediately and does not check dependencies. Use it for lo
 ### Detailed health
 
 ```bash
-curl http://localhost:8080/api/health/detailed
+curl http://localhost:8484/api/health/detailed
 ```
 
 ```json
@@ -50,7 +50,7 @@ Both health endpoints are exempt from API key authentication, so they work witho
 Metrics are available in Prometheus text format at:
 
 ```bash
-curl http://localhost:8080/api/metrics
+curl http://localhost:8484/api/metrics
 ```
 
 This endpoint is also exempt from API key authentication.
@@ -92,7 +92,7 @@ scrape_configs:
     scrape_interval: 15s
     metrics_path: /api/metrics
     static_configs:
-      - targets: ["localhost:8080"]
+      - targets: ["localhost:8484"]
 ```
 
 ## Grafana dashboard
