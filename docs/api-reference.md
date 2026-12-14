@@ -5,7 +5,7 @@ duh exposes a REST API via `duh serve` for programmatic access to the consensus 
 ## Starting the server
 
 ```bash
-duh serve                          # Default: 127.0.0.1:8080
+duh serve                          # Default: 127.0.0.1:8484
 duh serve --host 0.0.0.0 --port 9000
 duh serve --reload                 # Auto-reload for development
 ```
@@ -17,7 +17,7 @@ Server configuration lives in `[api]` in your config file. See [Config Reference
 API requests are authenticated via the `X-API-Key` header:
 
 ```bash
-curl -H "X-API-Key: your-key" http://localhost:8080/api/ask ...
+curl -H "X-API-Key: your-key" http://localhost:8484/api/ask ...
 ```
 
 In **development mode** (no API keys configured in the database), authentication is skipped and all requests are allowed.
@@ -66,7 +66,7 @@ Run a consensus query.
 **Example:**
 
 ```bash
-curl -X POST http://localhost:8080/api/ask \
+curl -X POST http://localhost:8484/api/ask \
   -H "Content-Type: application/json" \
   -d '{"question": "What database should I use for a new SaaS product?"}'
 ```
@@ -74,7 +74,7 @@ curl -X POST http://localhost:8080/api/ask \
 With voting protocol:
 
 ```bash
-curl -X POST http://localhost:8080/api/ask \
+curl -X POST http://localhost:8484/api/ask \
   -H "Content-Type: application/json" \
   -d '{"question": "REST vs GraphQL?", "protocol": "voting"}'
 ```
@@ -123,7 +123,7 @@ List past consensus threads.
 **Example:**
 
 ```bash
-curl http://localhost:8080/api/threads?limit=5&status=complete
+curl http://localhost:8484/api/threads?limit=5&status=complete
 ```
 
 ---
@@ -167,7 +167,7 @@ Get a thread with its full debate history. Supports prefix matching (minimum 8 c
 **Example:**
 
 ```bash
-curl http://localhost:8080/api/threads/a1b2c3d4
+curl http://localhost:8484/api/threads/a1b2c3d4
 ```
 
 **Errors:**
@@ -209,7 +209,7 @@ Search past decisions by keyword.
 **Example:**
 
 ```bash
-curl "http://localhost:8080/api/recall?query=database&limit=5"
+curl "http://localhost:8484/api/recall?query=database&limit=5"
 ```
 
 ---
@@ -238,7 +238,7 @@ Record an outcome for a past decision.
 **Example:**
 
 ```bash
-curl -X POST http://localhost:8080/api/feedback \
+curl -X POST http://localhost:8484/api/feedback \
   -H "Content-Type: application/json" \
   -d '{"thread_id": "a1b2c3d4", "result": "success", "notes": "Worked great"}'
 ```
@@ -271,7 +271,7 @@ List available models across all configured providers.
 **Example:**
 
 ```bash
-curl http://localhost:8080/api/models
+curl http://localhost:8484/api/models
 ```
 
 ---
@@ -305,7 +305,7 @@ Show cumulative cost from all stored contributions.
 **Example:**
 
 ```bash
-curl http://localhost:8080/api/cost
+curl http://localhost:8484/api/cost
 ```
 
 ---
@@ -380,7 +380,7 @@ Optional model selection fields: `panel` (list of model refs), `proposer` (model
 **Example (JavaScript):**
 
 ```javascript
-const ws = new WebSocket("ws://localhost:8080/ws/ask");
+const ws = new WebSocket("ws://localhost:8484/ws/ask");
 ws.onopen = () => {
   ws.send(JSON.stringify({question: "What database should I use?", rounds: 3}));
 };
@@ -394,9 +394,9 @@ ws.onmessage = (event) => {
 
 When the server is running, interactive API docs are available at:
 
-- **Swagger UI**: `http://localhost:8080/docs`
-- **ReDoc**: `http://localhost:8080/redoc`
-- **OpenAPI JSON**: `http://localhost:8080/openapi.json`
+- **Swagger UI**: `http://localhost:8484/docs`
+- **ReDoc**: `http://localhost:8484/redoc`
+- **OpenAPI JSON**: `http://localhost:8484/openapi.json`
 
 ## Budget receipts
 

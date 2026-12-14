@@ -16,7 +16,7 @@ Both methods are checked by the API middleware. If no API keys exist in the data
 ### Register a user (API)
 
 ```bash
-curl -X POST http://localhost:8080/api/auth/register \
+curl -X POST http://localhost:8484/api/auth/register \
   -H "Content-Type: application/json" \
   -d '{
     "email": "alice@example.com",
@@ -71,7 +71,7 @@ Output:
 ### Log in
 
 ```bash
-curl -X POST http://localhost:8080/api/auth/login \
+curl -X POST http://localhost:8484/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{
     "email": "alice@example.com",
@@ -93,7 +93,7 @@ Response:
 ### Get current user
 
 ```bash
-curl http://localhost:8080/api/auth/me \
+curl http://localhost:8484/api/auth/me \
   -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
 ```
 
@@ -116,7 +116,7 @@ Response:
 Include the token in the `Authorization` header:
 
 ```bash
-curl http://localhost:8080/api/threads \
+curl http://localhost:8484/api/threads \
   -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
 ```
 
@@ -144,7 +144,7 @@ API keys provide a simpler authentication method for scripts and integrations. T
 ### Using API keys
 
 ```bash
-curl http://localhost:8080/api/threads \
+curl http://localhost:8484/api/threads \
   -H "X-API-Key: duh_abc123..."
 ```
 
@@ -205,11 +205,11 @@ A user with a higher role automatically passes lower role checks. For example, a
 
 ```bash
 # List threads -- works for viewers
-curl http://localhost:8080/api/threads \
+curl http://localhost:8484/api/threads \
   -H "Authorization: Bearer $VIEWER_TOKEN"
 
 # Create a query -- fails with 403
-curl -X POST http://localhost:8080/api/ask \
+curl -X POST http://localhost:8484/api/ask \
   -H "Authorization: Bearer $VIEWER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"question": "test"}'
@@ -220,7 +220,7 @@ curl -X POST http://localhost:8080/api/ask \
 
 ```bash
 # Create a consensus query -- works for contributors
-curl -X POST http://localhost:8080/api/ask \
+curl -X POST http://localhost:8484/api/ask \
   -H "Authorization: Bearer $CONTRIBUTOR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"question": "What are the trade-offs of microservices?"}'
@@ -230,7 +230,7 @@ curl -X POST http://localhost:8080/api/ask \
 
 ```bash
 # List users -- admin only
-curl http://localhost:8080/api/auth/me \
+curl http://localhost:8484/api/auth/me \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 

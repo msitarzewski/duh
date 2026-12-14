@@ -16,7 +16,7 @@ If the frontend has already been built (i.e., `web/dist/` exists), just start th
 duh serve
 ```
 
-Open [http://localhost:8080](http://localhost:8080) in your browser. The web UI loads at the root URL. The API is available under `/api/*`.
+Open [http://localhost:8484](http://localhost:8484) in your browser. The web UI loads at the root URL. The API is available under `/api/*`.
 
 !!! tip "No separate frontend server needed"
     `duh serve` serves both the API and the web UI from the same origin. There's no CORS to configure and no second process to manage.
@@ -54,10 +54,10 @@ cd web
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The Vite dev server proxies `/api` and `/ws` requests to the backend at `localhost:8080`, so the frontend and backend work together seamlessly.
+Open [http://localhost:3000](http://localhost:3000). The Vite dev server proxies `/api` and `/ws` requests to the backend at `localhost:8484`, so the frontend and backend work together seamlessly.
 
-!!! note "Port 3000 vs 8080"
-    During development, use port **3000** (Vite) for hot reload. In production, use port **8080** (FastAPI) which serves the built frontend directly.
+!!! note "Port 3000 vs 8484"
+    During development, use port **3000** (Vite) for hot reload. In production, use port **8484** (FastAPI) which serves the built frontend directly.
 
 ## Docker deployment
 
