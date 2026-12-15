@@ -272,7 +272,7 @@ class TestMistralNativeSearch:
 
         call_kwargs = mock_client.chat.complete_async.call_args[1]
         assert "tools" not in call_kwargs
-        from mistralai import models
+        from mistralai.client import models
 
         models.ChatCompletionRequest.model_validate(call_kwargs)
 
