@@ -40,6 +40,26 @@ class TestServeCommand:
         assert "serve" in [cmd.name for cmd in cli.commands.values()]
 
 
+def _routed(app, path: str, method: str = "GET", kind: str = "http") -> bool:
+    """Whether any route claims this path.
+
+    Uses route matching rather than listing ``app.routes``: newer FastAPI
+    keeps included routers nested instead of copying their routes up.
+    """
+    from starlette.routing import Match
+
+    scope = {
+        "type": kind,
+        "path": path,
+        "method": method,
+        "root_path": "",
+        "path_params": {},
+        "query_string": b"",
+        "headers": [],
+    }
+    return any(route.matches(scope)[0] is not Match.NONE for route in app.routes)
+
+
 def test_app_can_exclude_execution_and_diagnostic_routes():
     app = create_app(
         DuhConfig(),
@@ -47,19 +67,24 @@ def test_app_can_exclude_execution_and_diagnostic_routes():
         include_frontend=False,
         include_diagnostics=False,
     )
-    paths = {getattr(route, "path", None) for route in app.routes}
-    assert "/api/health" in paths
-    assert "/api/auth/login" in paths
-    assert paths.isdisjoint(
-        {
-            "/api/ask",
-            "/ws/ask",
-            "/api/threads",
-            "/api/metrics",
-            "/api/health/detailed",
-            "/{full_path:path}",
-        }
-    )
+    assert _routed(app, "/api/health")
+    assert _routed(app, "/api/auth/login", "POST")
+    assert not _routed(app, "/api/ask", "POST")
+    assert not _routed(app, "/ws/ask", kind="websocket")
+    assert not _routed(app, "/api/threads")
+    assert not _routed(app, "/api/metrics")
+    assert not _routed(app, "/api/health/detailed")
+    assert not _routed(app, "/threads/some-page")  # SPA fallback
+
+
+def test_routed_sees_the_routes_it_excludes():
+    """Guards the check above: with everything included, each path matches."""
+    app = create_app(DuhConfig())
+    assert _routed(app, "/api/ask", "POST")
+    assert _routed(app, "/ws/ask", kind="websocket")
+    assert _routed(app, "/api/threads")
+    assert _routed(app, "/api/metrics")
+    assert _routed(app, "/api/health/detailed")
 
 
 @pytest.mark.parametrize("path", ["../secret.txt", "/etc/hosts", "escape.txt"])
