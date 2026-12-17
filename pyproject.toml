@@ -38,6 +38,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project.optional-dependencies]
+webrouter = [
+    "webrouter>=0.19,<0.20",
+]
 docs = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.5",

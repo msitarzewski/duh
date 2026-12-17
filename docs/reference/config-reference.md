@@ -69,7 +69,7 @@ Provider configuration is a dictionary keyed by provider name. Default providers
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `backend` | str | `"auto"` | `auto`: Brave Search API when a Brave key is set, otherwise (and whenever Brave fails) the free scrapers in `engines`. `brave`: Brave API only. `duckduckgo`: free scrapers only. `tavily`: Tavily API (not allowed in budgeted runs). |
+| `backend` | str | `"auto"` | `auto`: Brave Search API when a Brave key is set, otherwise (and whenever Brave fails) the free scrapers in `engines`. `brave`: Brave API only. `duckduckgo`: free scrapers only. `tavily`: Tavily API (not allowed in budgeted runs). `webrouter`: keyless search through [WebRouter](https://github.com/Nimbleway/webrouter) (install the `webrouter` extra); it reads no API keys and is allowed in budgeted runs. |
 | `engines` | str | `"yahoo"` | Scraper engine(s) for the free fallback, passed to `ddgs`. |
 | `region` | str | `"us-en"` | Search region (`country-language`); also sets Brave's `country` and `search_lang`. |
 | `brave_api_key` | str \| null | `null` | Brave Search API key. Falls back to the `BRAVE_API_KEY` environment variable. Fees are billed to this key, outside run budgets. |
