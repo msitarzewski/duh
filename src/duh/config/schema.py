@@ -84,6 +84,7 @@ class WebSearchConfig(BaseModel):
     # "auto": Brave Search API when brave_api_key is set, else (and on any Brave
     # failure) the free ddgs scrapers in `engines`. "brave": Brave API only.
     # "duckduckgo": ddgs scrapers only. "tavily": Tavily API (unbudgeted only).
+    # "webrouter": WebRouter's keyless providers (optional `webrouter` extra).
     backend: str = "auto"
     engines: str = "yahoo"
     region: str = "us-en"

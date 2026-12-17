@@ -919,3 +919,96 @@ async def test_private_search_requires_operator_admission_and_bounded_query() ->
     for bad in [None, True, "", " " * 3, "x" * 2001]:
         with pytest.raises(ValueError):
             await tool.execute(query=bad)
+
+
+# ── WebRouter backend ──────────────────────────────────────────────
+
+
+class _FakeResult:
+    def __init__(self, url: str, title: str, description: str) -> None:
+        self.url = url
+        self.title = title
+        self.description = description
+        self.content = None
+
+
+class _FakeResponse:
+    def __init__(self, results: list[_FakeResult]) -> None:
+        self.results = results
+
+
+def _fake_webrouter_module(calls: dict[str, object], results: list[_FakeResult]):
+    import types
+
+    class FakeWebRouter:
+        def __init__(self, **kwargs: object) -> None:
+            calls["init"] = kwargs
+
+        def __enter__(self) -> FakeWebRouter:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            calls["closed"] = True
+
+        def search(self, query: str, **kwargs: object) -> _FakeResponse:
+            calls["query"] = query
+            calls["search"] = kwargs
+            return _FakeResponse(results)
+
+    module = types.ModuleType("web_router")
+    module.WebRouter = FakeWebRouter  # type: ignore[attr-defined]
+    return module
+
+
+async def test_webrouter_backend_is_keyless_and_formats_results():
+    calls: dict[str, object] = {}
+    module = _fake_webrouter_module(
+        calls,
+        [
+            _FakeResult("https://example.org/a", "Synthetic A", "Snippet A"),
+            _FakeResult("/go/v1/relative", "Synthetic B", "Snippet B"),
+        ],
+    )
+    tool = WebSearchTool(WebSearchConfig(backend="webrouter", max_results=3))
+    with patch.dict("sys.modules", {"web_router": module}):
+        out = await tool.execute(query="synthetic query")
+
+    assert calls["init"] == {"use_environment": False}
+    assert calls["query"] == "synthetic query"
+    assert calls["search"]["max_results"] == 3  # type: ignore[index]
+    assert calls["search"]["data_apis"] is False  # type: ignore[index]
+    assert calls["closed"] is True
+    assert "1. Synthetic A" in out
+    assert "URL: https://example.org/a" in out
+    assert "/go/v1/relative" not in out
+    assert "Snippet B" in out
+
+
+async def test_webrouter_backend_no_results():
+    module = _fake_webrouter_module({}, [])
+    tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
+    with patch.dict("sys.modules", {"web_router": module}):
+        assert await tool.execute(query="nothing") == "No results found for: nothing"
+
+
+async def test_webrouter_backend_missing_package_gives_install_hint():
+    tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
+    with (
+        patch.dict("sys.modules", {"web_router": None}),
+        pytest.raises(RuntimeError, match=r"duh\[webrouter\]"),
+    ):
+        await tool.execute(query="synthetic")
+
+
+async def test_webrouter_backend_is_budget_safe():
+    from duh.providers.base import budgeted_call
+
+    module = _fake_webrouter_module({}, [])
+    tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
+    assert tool.budget_safe
+    token = budgeted_call.set(True)
+    try:
+        with patch.dict("sys.modules", {"web_router": module}):
+            await tool.execute(query="synthetic")
+    finally:
+        budgeted_call.reset(token)

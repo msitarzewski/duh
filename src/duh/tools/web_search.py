@@ -88,9 +88,10 @@ class WebSearchTool:
 
         The ddgs scrapers are free. Brave Search API fees are billed to the
         operator's own key: an operator cost, deliberately outside run budgets.
-        Tavily stays excluded from budgeted runs.
+        WebRouter is keyless and free. Tavily stays excluded from budgeted runs.
         """
-        return self._config.backend in ("auto", "brave", "duckduckgo")
+        backends = ("auto", "brave", "duckduckgo", "webrouter")
+        return self._config.backend in backends
 
     @property
     def description(self) -> str:
@@ -129,8 +130,9 @@ class WebSearchTool:
 
         if budgeted_call.get() and not self.budget_safe:
             msg = (
-                "Budgeted web search requires the auto, brave or duckduckgo "
-                "backend. Tavily and unknown backends are not run-budget safe."
+                "Budgeted web search requires the auto, brave, duckduckgo or "
+                "webrouter backend. Tavily and unknown backends are not "
+                "run-budget safe."
             )
             raise RuntimeError(msg)
 
@@ -139,6 +141,8 @@ class WebSearchTool:
             return await self._search_tavily(query)
         if backend == "brave":
             return await self._search_brave(query)
+        if backend == "webrouter":
+            return await self._search_webrouter(query)
         if backend == "auto" and self._config.brave_api_key:
             try:
                 return await self._search_brave(query)
@@ -249,6 +253,51 @@ class WebSearchTool:
                     backend=self._config.engines,
                 )
             )
+
+    async def _search_webrouter(self, query: str) -> str:
+        """Search through WebRouter's keyless providers (optional extra)."""
+        import asyncio
+
+        try:
+            import web_router  # noqa: F401
+        except ImportError:
+            msg = (
+                "webrouter package is required for the webrouter backend. "
+                "Install it with: pip install 'duh[webrouter]'"
+            )
+            raise RuntimeError(msg) from None
+
+        loop = asyncio.get_running_loop()
+        results = await loop.run_in_executor(None, self._webrouter_sync_search, query)
+
+        if not results:
+            return f"No results found for: {query}"
+
+        return self._format_results(results)
+
+    def _webrouter_sync_search(self, query: str) -> list[dict[str, str]]:
+        """Synchronous WebRouter search (run in executor).
+
+        use_environment=False keeps WebRouter from reading any vendor API key
+        in the environment, so only its keyless providers are used.
+        """
+        from web_router import WebRouter
+
+        with WebRouter(use_environment=False) as router:
+            response = router.search(
+                query,
+                max_results=self._config.max_results,
+                timeout=20,
+                data_apis=False,
+            )
+        return [
+            {
+                "title": r.title or "No title",
+                "href": r.url or "",
+                "body": r.description or r.content or "No description",
+            }
+            for r in response.results
+        ]
 
     async def _search_tavily(self, query: str) -> str:
         """Search using Tavily API."""
