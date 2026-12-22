@@ -1,4 +1,4 @@
-"""Web search tool — Brave Search API, ddgs scrapers, or Tavily.
+"""Web search tool — Brave Search API, ddgs scrapers, WebRouter, or Tavily.
 
 Provides formatted search results for augmenting consensus
 with real-time information from the web.
@@ -28,6 +28,73 @@ if TYPE_CHECKING:
     from duh.config.schema import WebReadConfig, WebSearchConfig
 
 BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
+
+# WebRouter runs as its own process through uvx. The exact pin keeps the
+# keyless provider order fixed until the pin is raised.
+WEBROUTER_PACKAGE = "webrouter==0.19.0"
+_WEBROUTER_MAX_RESULTS = 20
+_WEBROUTER_TIMEOUT_SECONDS = 60
+_WEBROUTER_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    # Windows: uv finds its cache and managed Pythons here.
+    "SYSTEMROOT",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "USERPROFILE",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+    "UV_INDEX_URL",
+    "UV_EXTRA_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_NATIVE_TLS",
+)
+
+
+def _webrouter_argv(query: str, count: int) -> list[str]:
+    return [
+        "uvx",
+        "--python",
+        ">=3.11",
+        "--from",
+        WEBROUTER_PACKAGE,
+        "webrouter",
+        "search",
+        "-n",
+        str(count),
+        "--no-data-apis",
+        "--",
+        query,
+    ]
+
+
+def _webrouter_env() -> dict[str, str]:
+    """Only what uv needs to run: no provider API keys."""
+    import os
+
+    return {
+        name: value
+        for name in _WEBROUTER_ENV_ALLOWLIST
+        if (value := os.environ.get(name)) is not None
+    }
+
+
 # Brave caps `count` at 20 results per request.
 _BRAVE_MAX_COUNT = 20
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -255,17 +322,8 @@ class WebSearchTool:
             )
 
     async def _search_webrouter(self, query: str) -> str:
-        """Search through WebRouter's keyless providers (optional extra)."""
+        """Search through WebRouter's keyless providers (run via uvx)."""
         import asyncio
-
-        try:
-            import web_router  # noqa: F401
-        except ImportError:
-            msg = (
-                "webrouter package is required for the webrouter backend. "
-                "Install it with: pip install 'duh[webrouter]'"
-            )
-            raise RuntimeError(msg) from None
 
         loop = asyncio.get_running_loop()
         results = await loop.run_in_executor(None, self._webrouter_sync_search, query)
@@ -276,27 +334,55 @@ class WebSearchTool:
         return self._format_results(results)
 
     def _webrouter_sync_search(self, query: str) -> list[dict[str, str]]:
-        """Synchronous WebRouter search (run in executor).
+        """Run the WebRouter CLI as a separate process (run in executor).
 
-        use_environment=False keeps WebRouter from reading any vendor API key
-        in the environment, so only its keyless providers are used.
+        The child gets only the allowlisted environment variables, so no
+        vendor API key reaches it, and it runs in the temp directory, away
+        from any project .env file. Errors leave out the CLI's stderr: it
+        can echo the query or a backend response.
         """
-        from web_router import WebRouter
+        import json
+        import subprocess
+        import tempfile
 
-        with WebRouter(use_environment=False) as router:
-            response = router.search(
-                query,
-                max_results=self._config.max_results,
-                timeout=20,
-                data_apis=False,
+        count = max(1, min(self._config.max_results, _WEBROUTER_MAX_RESULTS))
+        try:
+            proc = subprocess.run(
+                _webrouter_argv(query, count),
+                cwd=tempfile.gettempdir(),
+                env=_webrouter_env(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=_WEBROUTER_TIMEOUT_SECONDS,
+                check=False,
             )
+        except FileNotFoundError:
+            msg = (
+                "The webrouter backend needs uv (uvx) on PATH: "
+                "https://docs.astral.sh/uv/getting-started/installation/"
+            )
+            raise RuntimeError(msg) from None
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("WebRouter search timed out") from None
+        if proc.returncode != 0:
+            raise RuntimeError("WebRouter search failed")
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError:
+            raise RuntimeError("WebRouter returned invalid output") from None
+        items = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise RuntimeError("WebRouter returned invalid output")
         return [
             {
-                "title": r.title or "No title",
-                "href": r.url or "",
-                "body": r.description or r.content or "No description",
+                "title": _plain_text(item.get("title")) or "No title",
+                "href": str(item.get("url") or ""),
+                "body": _plain_text(item.get("description") or item.get("content"))
+                or "No description",
             }
-            for r in response.results
+            for item in items[:count]
+            if isinstance(item, dict)
         ]
 
     async def _search_tavily(self, query: str) -> str:

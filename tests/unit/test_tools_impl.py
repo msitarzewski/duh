@@ -924,78 +924,99 @@ async def test_private_search_requires_operator_admission_and_bounded_query() ->
 # ── WebRouter backend ──────────────────────────────────────────────
 
 
-class _FakeResult:
-    def __init__(self, url: str, title: str, description: str) -> None:
-        self.url = url
-        self.title = title
-        self.description = description
-        self.content = None
+def _fake_run(calls: dict[str, object], stdout: str, returncode: int = 0):
+    import subprocess
+
+    def run(argv, **kwargs):
+        calls["argv"] = argv
+        calls.update(kwargs)
+        return subprocess.CompletedProcess(
+            argv, returncode, stdout, "secret-ish stderr"
+        )
+
+    return run
 
 
-class _FakeResponse:
-    def __init__(self, results: list[_FakeResult]) -> None:
-        self.results = results
+def _cli_output(results: list[dict[str, object]]) -> str:
+    import json
+
+    return json.dumps({"provider": "nimble", "query": "q", "results": results})
 
 
-def _fake_webrouter_module(calls: dict[str, object], results: list[_FakeResult]):
-    import types
-
-    class FakeWebRouter:
-        def __init__(self, **kwargs: object) -> None:
-            calls["init"] = kwargs
-
-        def __enter__(self) -> FakeWebRouter:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            calls["closed"] = True
-
-        def search(self, query: str, **kwargs: object) -> _FakeResponse:
-            calls["query"] = query
-            calls["search"] = kwargs
-            return _FakeResponse(results)
-
-    module = types.ModuleType("web_router")
-    module.WebRouter = FakeWebRouter  # type: ignore[attr-defined]
-    return module
-
-
-async def test_webrouter_backend_is_keyless_and_formats_results():
+async def test_webrouter_backend_runs_the_cli_keyless_and_formats_results(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-fake")
+    monkeypatch.setenv("NIMBLE_API_KEY", "fake")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
     calls: dict[str, object] = {}
-    module = _fake_webrouter_module(
-        calls,
+    out_json = _cli_output(
         [
-            _FakeResult("https://example.org/a", "Synthetic A", "Snippet A"),
-            _FakeResult("/go/v1/relative", "Synthetic B", "Snippet B"),
-        ],
+            {
+                "url": "https://example.org/a",
+                "title": "Synthetic A",
+                "description": "Snippet A",
+            },
+            {
+                "url": "/go/v1/relative",
+                "title": "Synthetic B",
+                "description": "Snippet B",
+            },
+        ]
     )
     tool = WebSearchTool(WebSearchConfig(backend="webrouter", max_results=3))
-    with patch.dict("sys.modules", {"web_router": module}):
-        out = await tool.execute(query="synthetic query")
+    with patch("subprocess.run", _fake_run(calls, out_json)):
+        out = await tool.execute(query="--synthetic query")
 
-    assert calls["init"] == {"use_environment": False}
-    assert calls["query"] == "synthetic query"
-    assert calls["search"]["max_results"] == 3  # type: ignore[index]
-    assert calls["search"]["data_apis"] is False  # type: ignore[index]
-    assert calls["closed"] is True
+    argv = calls["argv"]
+    assert argv[:5] == ["uvx", "--python", ">=3.11", "--from", "webrouter==0.19.0"]
+    assert argv[-3:] == ["--no-data-apis", "--", "--synthetic query"]
+    assert argv[argv.index("-n") + 1] == "3"
+    env = calls["env"]
+    assert "TAVILY_API_KEY" not in env and "NIMBLE_API_KEY" not in env  # type: ignore[operator]
+    assert env["HTTPS_PROXY"] == "http://proxy.example:3128"  # type: ignore[index]
+    assert calls["cwd"] != str(__import__("pathlib").Path.cwd())
+    assert calls["stdin"] == __import__("subprocess").DEVNULL
     assert "1. Synthetic A" in out
     assert "URL: https://example.org/a" in out
     assert "/go/v1/relative" not in out
-    assert "Snippet B" in out
 
 
 async def test_webrouter_backend_no_results():
-    module = _fake_webrouter_module({}, [])
     tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
-    with patch.dict("sys.modules", {"web_router": module}):
+    with patch("subprocess.run", _fake_run({}, _cli_output([]))):
         assert await tool.execute(query="nothing") == "No results found for: nothing"
 
 
-async def test_webrouter_backend_missing_package_gives_install_hint():
+async def test_webrouter_backend_missing_uv_gives_install_hint():
+    def run(*args, **kwargs):
+        raise FileNotFoundError("uvx")
+
+    tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
+    with patch("subprocess.run", run), pytest.raises(RuntimeError, match="uv"):
+        await tool.execute(query="synthetic")
+
+
+async def test_webrouter_backend_failure_does_not_leak_stderr():
     tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
     with (
-        patch.dict("sys.modules", {"web_router": None}),
-        pytest.raises(RuntimeError, match=r"duh\[webrouter\]"),
+        patch("subprocess.run", _fake_run({}, "", returncode=1)),
+        pytest.raises(RuntimeError, match="WebRouter search failed") as exc,
+    ):
+        await tool.execute(query="synthetic")
+    assert "stderr" not in str(exc.value)
+
+
+async def test_webrouter_backend_timeout_and_bad_output():
+    import subprocess
+
+    def slow(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
+    with patch("subprocess.run", slow), pytest.raises(RuntimeError, match="timed out"):
+        await tool.execute(query="synthetic")
+    with (
+        patch("subprocess.run", _fake_run({}, "not json")),
+        pytest.raises(RuntimeError, match="invalid output"),
     ):
         await tool.execute(query="synthetic")
 
@@ -1003,12 +1024,11 @@ async def test_webrouter_backend_missing_package_gives_install_hint():
 async def test_webrouter_backend_is_budget_safe():
     from duh.providers.base import budgeted_call
 
-    module = _fake_webrouter_module({}, [])
     tool = WebSearchTool(WebSearchConfig(backend="webrouter"))
     assert tool.budget_safe
     token = budgeted_call.set(True)
     try:
-        with patch.dict("sys.modules", {"web_router": module}):
+        with patch("subprocess.run", _fake_run({}, _cli_output([]))):
             await tool.execute(query="synthetic")
     finally:
         budgeted_call.reset(token)
