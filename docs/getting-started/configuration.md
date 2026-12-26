@@ -73,6 +73,7 @@ max_rounds = 5           # Max tool call iterations per phase
 
 [tools.web_search]
 backend = "auto"         # Brave Search API if BRAVE_API_KEY is set, else free scraping
+                         # "mcp" uses your own local search service (see Config Reference)
 max_results = 5          # Max results per search
 
 [tools.code_execution]
