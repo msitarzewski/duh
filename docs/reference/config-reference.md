@@ -64,6 +64,12 @@ Provider configuration is a dictionary keyed by provider name. Default providers
 |-----|------|---------|-------------|
 | `enabled` | bool | `true` | Enable tool-augmented reasoning. Models can call tools during PROPOSE and CHALLENGE phases. Override per-query with `--tools` / `--no-tools`. |
 | `max_rounds` | int | `5` | Maximum tool call iterations per phase. Prevents runaway tool loops. |
+| `file_read_allowed_dir` | str \| null | `null` | Directory that models may read files from, including its subdirectories. The file read tool is off until this is set. Use an absolute path; `~` is not expanded. |
+
+The file read tool opens UTF-8 text files of up to 100 KB, and rejects paths and symlinks that lead outside the allowed directory. Models aren't told which directory is allowed, so give the file's path in your question. A relative path is resolved from the directory duh is running in, not from the allowed directory.
+
+!!! warning "File read safety"
+    Models can read any text file in the allowed directory, including hidden files such as `.env`, and the contents are sent to your model providers. With `duh serve`, this applies to questions from every API user. Choose a directory that holds only files you are willing to share.
 
 ### `[tools.web_search]`
 

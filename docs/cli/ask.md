@@ -89,7 +89,7 @@ Decompose a complex question into subtasks:
 duh ask --decompose "Design a complete CI/CD pipeline for a monorepo"
 ```
 
-Enable tool use (web search, code execution, file read):
+Enable tool use (web search, plus code execution and file read if they are [set up in your config](../reference/config-reference.md#tools)):
 
 ```bash
 duh ask --tools "What is the current LTS version of Node.js?"

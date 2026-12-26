@@ -176,7 +176,7 @@ Models can use tools during the PROPOSE and CHALLENGE phases to access external 
 |------|-------------|------------|
 | **Web search** | Search the web using DuckDuckGo (or custom backend) | `tools.web_search` |
 | **Code execution** | Run Python code in a sandboxed environment | `tools.code_execution` |
-| **File read** | Read local files for context | Always available when tools enabled |
+| **File read** | Read local text files from one directory you choose; off until you set it | `tools.file_read_allowed_dir` |
 
 ### How tools work
 
