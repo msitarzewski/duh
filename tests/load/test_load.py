@@ -404,14 +404,20 @@ async def test_sustained_throughput():
             burst_p50s.append(p50)
             _report_latencies(f"Burst {burst_num + 1}/5", latencies)
 
-    # Verify no significant degradation across bursts
-    # Last burst p50 should not be more than 5x the first burst p50
-    if burst_p50s[0] > 0:
-        degradation = burst_p50s[-1] / burst_p50s[0]
-        print(f"\n  Degradation ratio (last/first): {degradation:.2f}x")
+    # Verify no significant degradation across bursts: the best of the last
+    # two bursts should not be more than 5x the best of the first two. A burst
+    # takes a few ms, so one pause (a full garbage collection takes ~60 ms in
+    # the test process) slows every request in the burst it lands in. Taking
+    # the best of two keeps a single pause from deciding the result, while a
+    # real slowdown shows in both late bursts.
+    early = min(burst_p50s[:2])
+    late = min(burst_p50s[-2:])
+    if early > 0:
+        degradation = late / early
+        print(f"\n  Degradation ratio (late/early): {degradation:.2f}x")
         assert degradation < 5.0, (
             f"Performance degradation: {degradation:.2f}x "
-            f"(first p50={burst_p50s[0]:.1f}ms, last p50={burst_p50s[-1]:.1f}ms)"
+            f"(early p50={early:.1f}ms, late p50={late:.1f}ms)"
         )
 
     await app.state.engine.dispose()
