@@ -69,13 +69,75 @@ Provider configuration is a dictionary keyed by provider name. Default providers
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `backend` | str | `"auto"` | `auto`: Brave Search API when a Brave key is set, otherwise (and whenever Brave fails) the free scrapers in `engines`. `brave`: Brave API only. `duckduckgo`: free scrapers only. `tavily`: Tavily API (not allowed in budgeted runs). |
+| `backend` | str | `"auto"` | `auto`: Brave Search API when a Brave key is set, otherwise (and whenever Brave fails) the free scrapers in `engines`. `brave`: Brave API only. `duckduckgo`: free scrapers only. `tavily`: Tavily API (not allowed in budgeted runs). `mcp`: a search service you run on the same machine, see [`[tools.web_search.mcp]`](#toolsweb_searchmcp). |
+| `native` | bool | `true` | Let models with built-in web search use it instead of `backend`. Set to `false` to send every search through `backend`. |
 | `engines` | str | `"yahoo"` | Scraper engine(s) for the free fallback, passed to `ddgs`. |
 | `region` | str | `"us-en"` | Search region (`country-language`); also sets Brave's `country` and `search_lang`. |
 | `brave_api_key` | str \| null | `null` | Brave Search API key. Falls back to the `BRAVE_API_KEY` environment variable. Fees are billed to this key, outside run budgets. |
 | `brave_min_interval_seconds` | float | `1.1` | Minimum spacing between Brave requests across the process. Brave's free plan allows 1 request per second; paid plans can lower this. |
 | `api_key` | str \| null | `null` | API key for the search backend (if required). |
 | `max_results` | int | `5` | Maximum search results returned per query. |
+
+### `[tools.web_search.mcp]`
+
+Used when `backend = "mcp"`. duh sends each search to an [MCP](https://modelcontextprotocol.io/) service that you run on the same machine, so the search provider, its API key and its dependencies stay outside duh.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `connection_file` | str | *required* | Absolute path to the connection file described below. `~` is not expanded. |
+| `tool_name` | str | `"web_read"` | Name of the tool to call on the service. Set this to your search tool's name. |
+| `arguments` | dict[str, str] | `{}` | Fixed arguments sent with every call, alongside `query`. |
+| `budget_safe` | bool | `false` | Allow this search in budgeted runs. duh can't see what the service spends, so set it to `true` only if its searches are free or you limit their cost yourself. |
+
+```toml
+[tools]
+enabled = true
+
+[tools.web_search]
+backend = "mcp"
+native = false   # Otherwise models with built-in search skip this backend
+
+[tools.web_search.mcp]
+connection_file = "/home/you/.config/duh/search-connection.json"
+tool_name = "search"
+```
+
+The connection file is JSON:
+
+```json
+{
+  "endpoint": "http://127.0.0.1:8765/mcp",
+  "token": "<64 hexadecimal characters>",
+  "protocolVersion": "2026-07-28"
+}
+```
+
+- `endpoint` must be `http://127.0.0.1:<port>/mcp`. Any other host, including `localhost`, is rejected.
+- `token` is sent as `Authorization: Bearer <token>`. `openssl rand -hex 32` generates one.
+- The file must belong to the user running duh and be private to them (`chmod 600`). Symlinks are rejected.
+
+The service has to work with these requests and replies:
+
+- duh sends a single JSON-RPC `tools/call` request per search, with no `initialize` handshake or session.
+- The reply must be a plain JSON body, not an event stream, of at most 256 KB.
+- The tool result must carry `structuredContent` in this shape. `url` is required for each result, and only `https` links become citations.
+
+```json
+{
+  "results": [
+    {
+      "url": "https://example.org/page",
+      "title": "Page title",
+      "description": "Short summary"
+    }
+  ]
+}
+```
+
+duh never falls back from `mcp` to another backend. Without a `connection_file` it stops with an error, and a failed search is reported to the model as a tool error.
+
+!!! note "Docker"
+    Inside a container, `127.0.0.1` is the container itself, so the service must share duh's network namespace.
 
 ### `[tools.code_execution]`
 
