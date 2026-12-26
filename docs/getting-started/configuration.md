@@ -68,7 +68,7 @@ challenge_types = ["flaw", "alternative", "risk", "devils_advocate"]
 # panel = ["anthropic:claude-opus-4-6", "openai:gpt-5.2"]  # Restrict to specific models
 
 [tools]
-enabled = false          # Enable tool-augmented reasoning
+enabled = true           # Tool-augmented reasoning (on by default)
 max_rounds = 5           # Max tool call iterations per phase
 
 [tools.web_search]

@@ -185,7 +185,7 @@ Models can use tools during the PROPOSE and CHALLENGE phases to access external 
 3. The model incorporates tool results into its response
 4. Tool calls are logged and displayed in the TOOLS panel after the decision
 
-Enable tools globally in config:
+Tools are on by default. Configure them, or set `enabled = false` to turn them off:
 
 ```toml
 [tools]
@@ -200,10 +200,11 @@ enabled = true
 timeout = 30
 ```
 
-Or per-query via CLI:
+Or override the setting per query via CLI:
 
 ```bash
 duh ask --tools "What is the current price of Bitcoin?"
+duh ask --no-tools "Explain the CAP theorem"
 ```
 
 !!! note "Tool call loop"

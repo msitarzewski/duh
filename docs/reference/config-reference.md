@@ -62,7 +62,7 @@ Provider configuration is a dictionary keyed by provider name. Default providers
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Enable tool-augmented reasoning. Models can call tools during PROPOSE and CHALLENGE phases. Override per-query with `--tools` / `--no-tools`. |
+| `enabled` | bool | `true` | Enable tool-augmented reasoning. Models can call tools during PROPOSE and CHALLENGE phases. Override per-query with `--tools` / `--no-tools`. |
 | `max_rounds` | int | `5` | Maximum tool call iterations per phase. Prevents runaway tool loops. |
 
 ### `[tools.web_search]`
