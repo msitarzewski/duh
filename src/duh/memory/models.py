@@ -142,6 +142,7 @@ class Turn(Base):
     contributions: Mapped[list[Contribution]] = relationship(
         back_populates="turn",
         cascade="all, delete-orphan",
+        order_by="Contribution.created_at",
     )
     summary: Mapped[TurnSummary | None] = relationship(
         back_populates="turn",

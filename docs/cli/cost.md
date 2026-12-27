@@ -14,7 +14,7 @@ Displays total spending across every saved run, including failed ones. Reads fro
 
 Shows total cost, total tokens (input + output), and a per-model breakdown sorted by cost (highest first).
 
-Only runs saved to the database are counted. `duh batch`, `duh ask --protocol auto` when it picks consensus, the MCP server, and REST requests that use the voting or decompose protocol don't save their runs, so their cost isn't included.
+Only runs saved to the database are counted. `duh batch`, the MCP server, and REST requests that use the voting or decompose protocol don't save their runs, so their cost isn't included.
 
 ## Options
 

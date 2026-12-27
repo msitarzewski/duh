@@ -21,7 +21,7 @@ from duh.config.loader import load_config
 from duh.core.errors import ConfigError, DuhError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -329,7 +329,7 @@ async def _run_consensus(
     challenger_count: int | None = None,
     web_search: bool = False,
     db_factory: async_sessionmaker[AsyncSession] | None = None,
-    on_thread_created: Callable[[str], None] | None = None,
+    on_thread_created: Callable[[str], Awaitable[None] | None] | None = None,
 ) -> tuple[
     str,
     float,
@@ -873,22 +873,16 @@ async def _ask_auto_async(
             # Reasoning or unknown -> use consensus
             from duh.cli.display import ConsensusDisplay
 
+            factory, engine = await _create_db(config)
             display = ConsensusDisplay()
             display.start()
-            (
-                decision,
-                confidence,
-                rigor,
-                dissent,
-                cost,
-                overview,
-                citations,
-                _followups,
-            ) = await _run_consensus(question, config, pm, display=display)
-            display.show_final_decision(
-                decision, confidence, rigor, cost, dissent, overview=overview
-            )
-            display.show_citations(citations)
+            try:
+                result = await _run_consensus(
+                    question, config, pm, display=display, db_factory=factory
+                )
+            finally:
+                await engine.dispose()
+            _display_consensus_result(result)
 
 
 async def _ask_decompose_async(
@@ -947,11 +941,9 @@ async def _ask_decompose_async(
 
         display.show_decompose(subtask_specs)
 
-        # Persist subtasks to DB
         factory, engine = await _create_db(config)
-        persister = IncrementalPersister(factory, question)
-        thread_id = await persister.start()
-        try:
+
+        async def save_subtasks(thread_id: str) -> None:
             async with factory() as session:
                 repo = MemoryRepository(session)
                 for i, spec in enumerate(subtask_specs):
@@ -964,23 +956,26 @@ async def _ask_decompose_async(
                     )
                 await session.commit()
 
+        try:
             if len(subtask_specs) == 1:
-                # Single-subtask optimization: skip synthesis
-                (
-                    decision,
-                    confidence,
-                    rigor,
-                    dissent,
-                    cost,
-                    overview,
-                    citations,
-                    _followups,
-                ) = await _run_consensus(question, config, pm, display=display)
-                display.show_final_decision(
-                    decision, confidence, rigor, cost, dissent, overview=overview
+                # Single-subtask optimization: a normal consensus run, which
+                # saves its own thread, so there is nothing to synthesize.
+                result = await _run_consensus(
+                    question,
+                    config,
+                    pm,
+                    display=display,
+                    db_factory=factory,
+                    on_thread_created=save_subtasks,
                 )
-                display.show_citations(citations)
-            else:
+                _display_consensus_result(result)
+                return
+
+            persister = IncrementalPersister(factory, question)
+            thread_id = await persister.start()
+            try:
+                await save_subtasks(thread_id)
+
                 # Schedule subtasks
                 subtask_results = await schedule_subtasks(
                     subtask_specs, question, config, pm, display=display
@@ -993,6 +988,8 @@ async def _ask_decompose_async(
                 with display.phase_status("SYNTHESIS", "merging"):
                     synthesis_result = await synthesize(question, subtask_results, pm)
 
+                # Show the answer before saving it, so a storage error can't
+                # hide something the user has already paid for.
                 display.show_synthesis(synthesis_result)
                 display.show_final_decision(
                     synthesis_result.content,
@@ -1001,10 +998,14 @@ async def _ask_decompose_async(
                     pm.total_cost,
                     None,
                 )
-        except BaseException:
-            await persister.mark_failed(pm.usage_snapshot.to_wire())
-            raise
-        else:
+                await persister.persist_answer(
+                    synthesis_result.content,
+                    synthesis_result.confidence,
+                    rigor=synthesis_result.rigor,
+                )
+            except BaseException:
+                await persister.mark_failed(pm.usage_snapshot.to_wire())
+                raise
             await persister.finalize(usage=pm.usage_snapshot.to_wire())
         finally:
             await engine.dispose()

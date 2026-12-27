@@ -199,6 +199,21 @@ class IncrementalPersister:
             )
             await session.commit()
 
+    async def persist_answer(
+        self, content: str, confidence: float, *, rigor: float = 0.0
+    ) -> None:
+        """Save an answer that wasn't reached through consensus rounds."""
+        if self.thread_id is None:
+            msg = "persist_answer called before start()"
+            raise RuntimeError(msg)
+        async with self._db_factory() as session:
+            repo = MemoryRepository(session)
+            turn = await repo.create_turn(self.thread_id, 1, "COMMIT")
+            await repo.save_decision(
+                turn.id, self.thread_id, content, confidence, rigor=rigor
+            )
+            await session.commit()
+
     async def mark_failed(self, usage: dict[str, int | float | bool]) -> None:
         """Mark an interrupted run failed, keeping what it had cost so far.
 
