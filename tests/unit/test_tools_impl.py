@@ -198,6 +198,32 @@ class TestCodeExecutionToolExecute:
         result = await tool.execute(code="print('ok')", timeout=-1)
         assert "ok" in result
 
+    async def test_execute_timeout_cannot_exceed_config(self) -> None:
+        config = CodeExecutionConfig(enabled=True, timeout=1)
+        tool = CodeExecutionTool(config=config)
+        result = await tool.execute(code="import time; time.sleep(3)", timeout=60)
+        assert "timed out after 1 seconds" in result
+
+    async def test_execute_withholds_duh_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+        monkeypatch.setenv("UNRELATED_SETTING", "synthetic-value")
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:synthetic-pass@127.0.0.1:1")
+        monkeypatch.setenv("TZ", "UTC")
+        monkeypatch.setenv("LC_ALL", "C")
+        tool = CodeExecutionTool(config=CodeExecutionConfig(enabled=True, timeout=10))
+        result = await tool.execute(
+            code="import json, os; print(json.dumps(dict(os.environ)))"
+        )
+        assert "synthetic" not in result
+        env = json.loads(result)
+        assert "PATH" in env
+        assert env["TZ"] == "UTC"
+        assert env["LC_ALL"] == "C"
+
     async def test_execute_no_output(self) -> None:
         config = CodeExecutionConfig(enabled=True, timeout=10)
         tool = CodeExecutionTool(config=config)

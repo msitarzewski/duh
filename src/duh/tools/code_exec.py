@@ -8,10 +8,40 @@ computed results.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from duh.config.schema import CodeExecutionConfig
+
+# The only variables model-written code gets. duh's own environment holds
+# provider API keys, so anything not listed here is withheld. Proxy variables
+# are left out because their URLs can contain credentials. This prevents
+# accidental leaks; it is not a sandbox. The code runs as the same user, so it
+# can still go looking in duh's process or in files.
+_ENV_ALLOWLIST = frozenset(
+    {
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "PATH",
+        "PYTHONPATH",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "TZ",
+    }
+)
+
+
+def _child_env() -> dict[str, str]:
+    """Environment for the subprocess: basics and locale, never credentials."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key in _ENV_ALLOWLIST or key.startswith("LC_")
+    }
 
 
 class CodeExecutionTool:
@@ -78,6 +108,8 @@ class CodeExecutionTool:
         timeout = kwargs.get("timeout", self._config.timeout)
         if not isinstance(timeout, int) or timeout <= 0:
             timeout = self._config.timeout
+        # The model may ask for less time than the operator allows, never more.
+        timeout = min(timeout, self._config.timeout)
 
         return await self._run_code(code, timeout)
 
@@ -90,6 +122,7 @@ class CodeExecutionTool:
                 code,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=_child_env(),
             )
         except OSError as exc:
             return f"Failed to start process: {exc}"
