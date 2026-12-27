@@ -149,8 +149,8 @@ duh never falls back from `mcp` to another backend. Without a `connection_file` 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Enable code execution tool. Requires explicit opt-in for safety. |
-| `timeout` | int | `30` | Maximum execution time in seconds. |
+| `enabled` | bool | `false` | Enable code execution tool. Requires explicit opt-in for safety. The code isn't given duh's environment variables, such as API keys, beyond basics like `PATH` and `HOME`. That prevents accidental leaks but is not a sandbox: code that goes looking can still find them. |
+| `timeout` | int | `30` | Maximum execution time in seconds. Models can ask for less, not more. |
 | `max_output` | int | `10000` | Maximum output characters captured from execution. |
 
 !!! warning "Code execution safety"
