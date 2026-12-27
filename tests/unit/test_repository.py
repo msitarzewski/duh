@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -199,6 +200,25 @@ class TestContributionCRUD:
         assert contrib.output_tokens == 200
         assert contrib.cost_usd == pytest.approx(0.0042)
         assert contrib.latency_ms == pytest.approx(1500.0)
+
+    async def test_contributions_load_in_the_order_they_were_made(
+        self, db_session: AsyncSession
+    ):
+        repo = MemoryRepository(db_session)
+        thread = await repo.create_thread("Test")
+        turn = await repo.create_turn(thread.id, 1, "commit")
+        made = ["proposer", "challenger", "reviser"]
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        # Stored backwards, so neither row order nor role name gives this order.
+        for role in reversed(made):
+            contrib = await repo.add_contribution(turn.id, "mock:m", role, "Text")
+            contrib.created_at = start + timedelta(seconds=made.index(role))
+        await db_session.commit()
+        db_session.expunge_all()
+
+        loaded = await repo.get_thread(thread.id)
+        assert loaded is not None
+        assert [c.role for c in loaded.turns[0].contributions] == made
 
 
 # ── Decision CRUD ────────────────────────────────────────────────
