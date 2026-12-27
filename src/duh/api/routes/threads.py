@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -227,39 +226,9 @@ def _build_thread_detail(thread: object) -> ThreadDetailResponse:
         with contextlib.suppress(ValueError, TypeError):
             followups = _json.loads(followups_raw)
 
-    # Prefer the run-level usage total recorded at persist time; fall back to
-    # aggregating per-contribution counts for threads saved before usage_json.
-    total_in = sum(
-        c.input_tokens
-        for turn in thread.turns  # type: ignore[attr-defined]
-        for c in turn.contributions
-    )
-    total_out = sum(
-        c.output_tokens
-        for turn in thread.turns  # type: ignore[attr-defined]
-        for c in turn.contributions
-    )
-    total_cost: float = sum(
-        c.cost_usd
-        for turn in thread.turns  # type: ignore[attr-defined]
-        for c in turn.contributions
-    )
+    from duh.memory.repository import thread_usage
 
-    uncertain_cost: float | None = None
-    usage_raw = getattr(thread, "usage_json", None)
-    if usage_raw:
-        import contextlib
-        import json as _json
-
-        with contextlib.suppress(ValueError, TypeError):
-            stored = _json.loads(usage_raw)
-            total_in = int(stored.get("input_tokens", total_in))
-            total_out = int(stored.get("output_tokens", total_out))
-            total_cost = float(stored.get("cost_usd", total_cost))
-            if stored.get("uncertain_cost_usd") is not None:
-                candidate = float(stored["uncertain_cost_usd"])
-                if math.isfinite(candidate) and candidate >= 0:
-                    uncertain_cost = candidate
+    usage = thread_usage(thread)  # type: ignore[arg-type]
 
     summary = getattr(thread, "summary", None)
     overview = summary.summary if summary else None
@@ -273,10 +242,10 @@ def _build_thread_detail(thread: object) -> ThreadDetailResponse:
         turns=turns,
         followups=followups,
         usage=UsageSummary(
-            input_tokens=total_in,
-            output_tokens=total_out,
-            cost_usd=total_cost,
-            uncertain_cost_usd=uncertain_cost,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cost_usd=usage.cost_usd,
+            uncertain_cost_usd=usage.uncertain_cost_usd,
         ),
     )
 

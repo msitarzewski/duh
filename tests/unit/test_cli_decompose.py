@@ -446,3 +446,75 @@ class TestDecomposePersistence:
 
         asyncio.run(_verify())
         asyncio.run(engine.dispose())
+
+
+# ── Run status and cost ─────────────────────────────────────────
+
+
+class TestDecomposeRunRecord:
+    """A decomposed run ends complete or failed, with what it cost."""
+
+    async def _ask(self, tmp_path, monkeypatch, *, subtasks, error=None):  # type: ignore[no-untyped-def]
+        from duh.cli import app
+        from duh.config.schema import DuhConfig
+        from duh.providers.base import TokenUsage
+        from duh.providers.manager import ProviderManager
+        from tests.fixtures.providers import MockProvider
+
+        manager = ProviderManager()
+        await manager.register(MockProvider(responses={"a": "x"}, input_cost=1.0))
+
+        def spend() -> None:
+            manager.record_usage(manager.get_model_info("mock:a"), TokenUsage(1000, 0))
+
+        async def decompose(*args, **kwargs):  # type: ignore[no-untyped-def]
+            spend()
+            return [SubtaskSpec(f"s{i}", "Do it") for i in range(subtasks)]
+
+        async def schedule(*args, **kwargs):  # type: ignore[no-untyped-def]
+            spend()
+            if error is not None:
+                raise error
+            return [SubtaskResult("s0", "Found", 0.8, 1.0, 0.0)]
+
+        async def synthesize(*args, **kwargs):  # type: ignore[no-untyped-def]
+            return SynthesisResult("Answer", 0.8, "merge", 1.0)
+
+        async def consensus(*args, **kwargs):  # type: ignore[no-untyped-def]
+            spend()
+            return "Answer", 0.8, 1.0, None, 0.0, None, [], []
+
+        monkeypatch.setattr("duh.consensus.decompose.handle_decompose", decompose)
+        monkeypatch.setattr("duh.consensus.scheduler.schedule_subtasks", schedule)
+        monkeypatch.setattr("duh.consensus.synthesis.synthesize", synthesize)
+        monkeypatch.setattr(app, "_run_consensus", consensus)
+        config = DuhConfig(
+            database={"url": f"sqlite+aiosqlite:///{tmp_path / 'duh.db'}"}  # type: ignore[arg-type]
+        )
+        try:
+            await app._ask_decompose_async("Q?", config, provider_manager=manager)
+        finally:
+            factory, engine = await app._create_db(config)
+            async with factory() as session:
+                from duh.memory.repository import MemoryRepository
+
+                repo = MemoryRepository(session)
+                (self.thread,) = await repo.list_threads()
+                self.subtasks = await repo.get_subtasks(self.thread.id)
+            await engine.dispose()
+
+    @pytest.mark.parametrize("subtasks", [1, 2])
+    async def test_success_is_complete(self, tmp_path, monkeypatch, subtasks) -> None:  # type: ignore[no-untyped-def]
+        await self._ask(tmp_path, monkeypatch, subtasks=subtasks)
+        assert self.thread.status == "complete"
+        assert len(self.subtasks) == subtasks
+        assert json.loads(self.thread.usage_json)["cost_usd"] == pytest.approx(0.002)
+
+    @pytest.mark.parametrize("error", [RuntimeError("boom"), asyncio.CancelledError()])
+    async def test_error_or_interrupt_is_failed(  # type: ignore[no-untyped-def]
+        self, tmp_path, monkeypatch, error
+    ) -> None:
+        with pytest.raises(type(error)):
+            await self._ask(tmp_path, monkeypatch, subtasks=2, error=error)
+        assert self.thread.status == "failed"
+        assert json.loads(self.thread.usage_json)["cost_usd"] == pytest.approx(0.002)

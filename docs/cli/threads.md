@@ -56,7 +56,10 @@ duh threads --status failed --limit 10
 Each line shows:
 
 - **Thread ID prefix** (first 8 characters)
-- **Status** in brackets
+- **Status** in brackets:
+    - `active` -- Still running, or its process was killed before it could finish
+    - `complete` -- Finished with an answer
+    - `failed` -- Stopped by an error, a budget limit or an interruption such as Ctrl-C. Finished rounds and the cost so far are kept
 - **Creation timestamp**
 - **Question snippet** (first 60 characters)
 

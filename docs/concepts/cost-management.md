@@ -77,7 +77,7 @@ By model:
   openai:gpt-5-mini: $0.1000 (8 calls)
 ```
 
-This reads from the database, so it reflects all historical usage.
+This reads from the database, so it covers every saved run, including failed ones. See [`duh cost`](../cli/cost.md) for what the total leaves out.
 
 ## Tips for cost-effective usage
 

@@ -7,9 +7,12 @@ commit.  The caller controls transaction boundaries via
 
 from __future__ import annotations
 
+import json
+import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
 from duh.core.errors import StorageError
@@ -30,6 +33,79 @@ from duh.memory.models import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@dataclass(frozen=True, slots=True)
+class UsageTotals:
+    """Tokens and cost of one run, or of many runs added together."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    # None when the run was saved before exposure receipts existed.
+    uncertain_cost_usd: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCost:
+    """What one model's saved replies cost."""
+
+    model_ref: str
+    cost_usd: float
+    calls: int
+
+
+@dataclass(frozen=True, slots=True)
+class CostSummary:
+    """Spending across every saved run."""
+
+    totals: UsageTotals
+    by_model: tuple[ModelCost, ...] = ()
+    # Run cost that no saved reply accounts for.
+    unattributed_cost_usd: float = 0.0
+    runs_without_usage: int = 0
+
+
+def _nonnegative(value: object) -> float | None:
+    number = float(value)  # type: ignore[arg-type]
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def resolve_usage(usage_json: str | None, replies: UsageTotals) -> UsageTotals:
+    """Prefer a run's own receipt over the sum of its saved replies.
+
+    The receipt also covers calls that aren't saved as replies, such as the
+    overview. Runs without a readable receipt fall back to the sum.
+    """
+    if not usage_json:
+        return replies
+    try:
+        stored = json.loads(usage_json)
+        cost = _nonnegative(stored.get("cost_usd", replies.cost_usd))
+        if cost is None:
+            return replies
+        uncertain = stored.get("uncertain_cost_usd")
+        return UsageTotals(
+            input_tokens=int(stored.get("input_tokens", replies.input_tokens)),
+            output_tokens=int(stored.get("output_tokens", replies.output_tokens)),
+            cost_usd=cost,
+            uncertain_cost_usd=None if uncertain is None else _nonnegative(uncertain),
+        )
+    except (AttributeError, OverflowError, TypeError, ValueError):
+        return replies
+
+
+def thread_usage(thread: Thread) -> UsageTotals:
+    """Tokens and cost of a thread loaded with its turns and contributions."""
+    replies = [c for turn in thread.turns for c in turn.contributions]
+    return resolve_usage(
+        getattr(thread, "usage_json", None),
+        UsageTotals(
+            input_tokens=sum(c.input_tokens for c in replies),
+            output_tokens=sum(c.output_tokens for c in replies),
+            cost_usd=sum(c.cost_usd for c in replies),
+        ),
+    )
 
 
 class MemoryRepository:
@@ -142,6 +218,63 @@ class MemoryRepository:
         self._session.add(contrib)
         await self._session.flush()
         return contrib
+
+    # ── Cost ─────────────────────────────────────────────────────
+
+    async def get_cost_summary(self) -> CostSummary:
+        """Add up what every saved run cost, with a per-model breakdown."""
+        per_thread = await self._session.execute(
+            select(
+                Turn.thread_id,
+                func.sum(Contribution.input_tokens),
+                func.sum(Contribution.output_tokens),
+                func.sum(Contribution.cost_usd),
+            )
+            .join(Contribution, Contribution.turn_id == Turn.id)
+            .group_by(Turn.thread_id)
+        )
+        replies = {
+            thread_id: UsageTotals(int(tokens_in), int(tokens_out), float(cost))
+            for thread_id, tokens_in, tokens_out, cost in per_thread
+        }
+
+        tokens_in = tokens_out = runs_without_usage = 0
+        cost = uncertain = unattributed = 0.0
+        threads = await self._session.execute(select(Thread.id, Thread.usage_json))
+        for thread_id, usage_json in threads:
+            saved = replies.get(thread_id, UsageTotals())
+            run = resolve_usage(usage_json, saved)
+            if run == UsageTotals():
+                runs_without_usage += 1
+                continue
+            tokens_in += run.input_tokens
+            tokens_out += run.output_tokens
+            cost += run.cost_usd
+            uncertain += run.uncertain_cost_usd or 0.0
+            unattributed += max(0.0, run.cost_usd - saved.cost_usd)
+
+        model_cost = func.sum(Contribution.cost_usd)
+        by_model = await self._session.execute(
+            select(Contribution.model_ref, model_cost, func.count(Contribution.id))
+            # Replies saved without usage say nothing about what a model cost.
+            .where(
+                or_(
+                    Contribution.input_tokens > 0,
+                    Contribution.output_tokens > 0,
+                    Contribution.cost_usd > 0,
+                )
+            )
+            .group_by(Contribution.model_ref)
+            .order_by(model_cost.desc(), Contribution.model_ref)
+        )
+        return CostSummary(
+            totals=UsageTotals(tokens_in, tokens_out, cost, uncertain),
+            by_model=tuple(
+                ModelCost(ref, float(spent), calls) for ref, spent, calls in by_model
+            ),
+            unattributed_cost_usd=unattributed,
+            runs_without_usage=runs_without_usage,
+        )
 
     # ── Decision ─────────────────────────────────────────────────
 

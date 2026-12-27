@@ -196,6 +196,7 @@ async def test_thread_created_sink_failure_aborts_before_provider_work(
     manager = await _manager()
     storage = MagicMock()
     storage.start = AsyncMock(return_value="thread-id")
+    storage.mark_failed = AsyncMock()
     monkeypatch.setattr(persist, "IncrementalPersister", lambda *args: storage)
 
     def sync_callback(thread_id):
@@ -213,6 +214,8 @@ async def test_thread_created_sink_failure_aborts_before_provider_work(
             db_factory=object(),
             on_thread_created=callback,
         )
+    # The thread already exists by then, so it mustn't be left looking active.
+    storage.mark_failed.assert_awaited_once()
     assert manager.aggregate_usage.input_tokens == 0
 
 
