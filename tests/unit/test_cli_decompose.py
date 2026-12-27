@@ -452,7 +452,7 @@ class TestDecomposePersistence:
 
 
 class TestDecomposeRunRecord:
-    """A decomposed run ends complete or failed, with what it cost."""
+    """A decomposed run saves its answer, its status and what it cost."""
 
     async def _ask(self, tmp_path, monkeypatch, *, subtasks, error=None):  # type: ignore[no-untyped-def]
         from duh.cli import app
@@ -462,7 +462,9 @@ class TestDecomposeRunRecord:
         from tests.fixtures.providers import MockProvider
 
         manager = ProviderManager()
-        await manager.register(MockProvider(responses={"a": "x"}, input_cost=1.0))
+        await manager.register(
+            MockProvider(responses={"a": "Answer", "b": "Answer"}, input_cost=1.0)
+        )
 
         def spend() -> None:
             manager.record_usage(manager.get_model_info("mock:a"), TokenUsage(1000, 0))
@@ -480,16 +482,19 @@ class TestDecomposeRunRecord:
         async def synthesize(*args, **kwargs):  # type: ignore[no-untyped-def]
             return SynthesisResult("Answer", 0.8, "merge", 1.0)
 
-        async def consensus(*args, **kwargs):  # type: ignore[no-untyped-def]
-            spend()
-            return "Answer", 0.8, 1.0, None, 0.0, None, [], []
+        async def commit(ctx, pm):  # type: ignore[no-untyped-def]
+            ctx.decision, ctx.confidence, ctx.rigor = ctx.revision, 0.8, 1.0
+            if error is not None:
+                raise error
 
         monkeypatch.setattr("duh.consensus.decompose.handle_decompose", decompose)
         monkeypatch.setattr("duh.consensus.scheduler.schedule_subtasks", schedule)
         monkeypatch.setattr("duh.consensus.synthesis.synthesize", synthesize)
-        monkeypatch.setattr(app, "_run_consensus", consensus)
+        # One subtask runs the real engine, which saves its own thread.
+        monkeypatch.setattr("duh.consensus.handlers.handle_commit", commit)
         config = DuhConfig(
-            database={"url": f"sqlite+aiosqlite:///{tmp_path / 'duh.db'}"}  # type: ignore[arg-type]
+            general={"max_rounds": 1},  # type: ignore[arg-type]
+            database={"url": f"sqlite+aiosqlite:///{tmp_path / 'duh.db'}"},  # type: ignore[arg-type]
         )
         try:
             await app._ask_decompose_async("Q?", config, provider_manager=manager)
@@ -499,22 +504,56 @@ class TestDecomposeRunRecord:
                 from duh.memory.repository import MemoryRepository
 
                 repo = MemoryRepository(session)
-                (self.thread,) = await repo.list_threads()
+                (listed,) = await repo.list_threads()
+                self.thread = await repo.get_thread(listed.id)
+                self.found = [t.id for t in await repo.search("Answer")]
+                self.cost = await repo.get_cost_summary()
                 self.subtasks = await repo.get_subtasks(self.thread.id)
             await engine.dispose()
 
     @pytest.mark.parametrize("subtasks", [1, 2])
-    async def test_success_is_complete(self, tmp_path, monkeypatch, subtasks) -> None:  # type: ignore[no-untyped-def]
+    async def test_success_saves_the_answer(  # type: ignore[no-untyped-def]
+        self, tmp_path, monkeypatch, subtasks
+    ) -> None:
         await self._ask(tmp_path, monkeypatch, subtasks=subtasks)
         assert self.thread.status == "complete"
         assert len(self.subtasks) == subtasks
-        assert json.loads(self.thread.usage_json)["cost_usd"] == pytest.approx(0.002)
+        (turn,) = self.thread.turns
+        assert turn.decision.content == "Answer"
+        assert (turn.decision.confidence, turn.decision.rigor) == (0.8, 1.0)
+        assert self.found == [self.thread.id]
+        # The call that split the question up is part of the run's cost.
+        assert self.cost.totals.cost_usd > 0.001
 
+    async def test_single_subtask_keeps_its_debate(self, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        await self._ask(tmp_path, monkeypatch, subtasks=1)
+        roles = [c.role for c in self.thread.turns[0].contributions]
+        assert roles[0] == "proposer"
+        assert "challenger" in roles
+        assert roles[-1] == "reviser"
+
+    @pytest.mark.parametrize("subtasks", [1, 2])
     @pytest.mark.parametrize("error", [RuntimeError("boom"), asyncio.CancelledError()])
     async def test_error_or_interrupt_is_failed(  # type: ignore[no-untyped-def]
-        self, tmp_path, monkeypatch, error
+        self, tmp_path, monkeypatch, error, subtasks
     ) -> None:
         with pytest.raises(type(error)):
-            await self._ask(tmp_path, monkeypatch, subtasks=2, error=error)
+            await self._ask(tmp_path, monkeypatch, subtasks=subtasks, error=error)
         assert self.thread.status == "failed"
-        assert json.loads(self.thread.usage_json)["cost_usd"] == pytest.approx(0.002)
+        assert len(self.subtasks) == subtasks
+        assert self.found == []
+        assert json.loads(self.thread.usage_json)["cost_usd"] >= 0.001
+
+    async def test_answer_is_shown_even_if_saving_it_fails(  # type: ignore[no-untyped-def]
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        from duh.memory.persist import IncrementalPersister
+
+        async def full_disk(*args, **kwargs):  # type: ignore[no-untyped-def]
+            raise OSError("disk full")
+
+        monkeypatch.setattr(IncrementalPersister, "persist_answer", full_disk)
+        with pytest.raises(OSError, match="disk full"):
+            await self._ask(tmp_path, monkeypatch, subtasks=2)
+        assert "Answer" in capsys.readouterr().out
+        assert self.thread.status == "failed"

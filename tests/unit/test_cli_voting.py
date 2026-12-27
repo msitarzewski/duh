@@ -409,3 +409,47 @@ async def test_voting_run_records_its_cost(tmp_path: Any) -> None:
     assert summary.totals.cost_usd == pytest.approx(manager.aggregate_usage.cost_usd)
     assert summary.totals.cost_usd > 0
     assert summary.runs_without_usage == 0
+
+
+@pytest.mark.parametrize("judgment", [True, False])
+async def test_auto_saves_the_answer_whichever_way_it_routes(
+    tmp_path: Any, monkeypatch: Any, judgment: bool
+) -> None:
+    from duh.cli import app
+    from duh.config.schema import DuhConfig
+    from duh.consensus.classifier import TaskType
+    from duh.memory.repository import MemoryRepository
+    from duh.providers.base import TokenUsage
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    manager = ProviderManager()
+    await manager.register(
+        MockProvider(responses={"a": "Answer", "b": "Answer"}, input_cost=1.0)
+    )
+
+    async def classify(question: str, pm: Any) -> TaskType:
+        pm.record_usage(pm.get_model_info("mock:a"), TokenUsage(1000, 0))
+        return TaskType.JUDGMENT if judgment else TaskType.REASONING
+
+    async def commit(ctx: Any, pm: Any) -> None:
+        ctx.decision, ctx.confidence, ctx.rigor = ctx.revision, 0.8, 1.0
+
+    monkeypatch.setattr("duh.consensus.classifier.classify_task_type", classify)
+    monkeypatch.setattr("duh.consensus.handlers.handle_commit", commit)
+    config = DuhConfig(
+        general={"max_rounds": 1},  # type: ignore[arg-type]
+        database={"url": f"sqlite+aiosqlite:///{tmp_path / 'duh.db'}"},  # type: ignore[arg-type]
+    )
+    await app._ask_auto_async("Q?", config, provider_manager=manager)
+
+    factory, engine = await app._create_db(config)
+    async with factory() as session:
+        repo = MemoryRepository(session)
+        (thread,) = await repo.search("Answer")
+        summary = await repo.get_cost_summary()
+    await engine.dispose()
+    assert thread.question == "Q?"
+    assert thread.status == "complete"
+    # Everything the run spent is recorded, including classifying the question.
+    assert summary.totals.cost_usd == pytest.approx(manager.aggregate_usage.cost_usd)
