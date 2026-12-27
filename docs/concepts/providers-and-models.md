@@ -147,6 +147,18 @@ Examples:
 
 Model references appear in CLI output, cost tracking, thread history, and the Python API.
 
+## Keeping the model list current
+
+Providers retire models and change prices, so the list needs regular attention. Every week a GitHub workflow compares it with two public price lists, LiteLLM and models.dev, and keeps one issue open while something needs a look: a model that is retired or about to be, a price or limit that neither list agrees with, or a new model. It uses no API keys and never edits the list itself.
+
+To run the same check from a clone of the repository:
+
+```bash
+uv run python scripts/refresh_catalog.py
+```
+
+Add `--live` to also send one small request to each model you have a key for, which costs a few cents at most. That is the only sure way to find out that a model has stopped answering.
+
 ## Next steps
 
 - [Local Models](../guides/local-models.md) -- Set up Ollama or LM Studio

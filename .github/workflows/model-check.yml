@@ -1,0 +1,32 @@
+name: Model check
+
+# Compares the model list with two public price lists and keeps one issue up to
+# date. No API keys: see scripts/refresh_catalog.py.
+
+on:
+  schedule:
+    - cron: '23 14 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: model-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'msitarzewski/duh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run python scripts/refresh_catalog.py --issue
+        env:
+          GH_TOKEN: ${{ github.token }}
