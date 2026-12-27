@@ -176,7 +176,7 @@ Yes. Configure the OpenAI provider with a `base_url` pointing to Ollama or LM St
 
 ### How much does a typical query cost?
 
-With default models (Claude Opus + GPT-5.2), a single-round consensus costs roughly $0.03-$0.10 depending on response length. See [Cost Management](concepts/cost-management.md) for details.
+With Claude Opus 4.6 and GPT-5.2, a single-round consensus costs roughly $0.03-$0.10 depending on response length. See [Cost Management](concepts/cost-management.md) for details.
 
 ### Can I use duh without an internet connection?
 

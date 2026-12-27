@@ -88,8 +88,8 @@ class TestSchemaValidation:
         cfg = ProviderConfig(
             enabled=True,
             api_key_env="ANTHROPIC_API_KEY",
-            default_model="claude-sonnet-4-5-20250929",
-            models=["claude-opus-4-6", "claude-sonnet-4-5-20250929"],
+            default_model="claude-sonnet-4-6",
+            models=["claude-opus-4-6", "claude-sonnet-4-6"],
         )
         assert cfg.api_key_env == "ANTHROPIC_API_KEY"
         assert len(cfg.models) == 2

@@ -89,6 +89,7 @@ def _create_test_app() -> FastAPI:
     provider = MagicMock()
     provider.send = AsyncMock(return_value=_make_response("Test overview"))
     pm.send = provider.send
+    pm.send_to_cheapest = provider.send
     pm.get_provider.return_value = (provider, "model-a")
     pm.get_model_info.return_value = _make_model_info()
     app.state.provider_manager = pm

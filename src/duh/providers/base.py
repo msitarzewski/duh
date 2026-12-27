@@ -121,6 +121,7 @@ class ModelInfo:
     proposer_eligible: bool = True  # False = challenger-only (e.g. search-grounded)
     pricing_known: bool = True
     cached_input_cost_per_mtok: float | None = None
+    cache_write_cost_per_mtok: float | None = None  # None = no known price
     long_context_threshold: int | None = None
     long_input_multiplier: float = 1.0
     long_output_multiplier: float = 1.0
@@ -129,6 +130,11 @@ class ModelInfo:
     def model_ref(self) -> str:
         """Canonical reference: ``provider_id:model_id``."""
         return f"{self.provider_id}:{self.model_id}"
+
+    @property
+    def cold_input_cost_per_mtok(self) -> float:
+        """Highest price per million input tokens when nothing is cached yet."""
+        return max(self.input_cost_per_mtok, self.cache_write_cost_per_mtok or 0.0)
 
 
 @dataclass(frozen=True, slots=True)

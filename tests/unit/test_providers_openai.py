@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import openai
@@ -268,6 +268,35 @@ class TestSend:
 # ─── stream ───────────────────────────────────────────────────
 
 
+class TestReasoningEffort:
+    TOOL: ClassVar[dict[str, object]] = {
+        "name": "lookup",
+        "description": "Look up a fact",
+        "parameters": {"type": "object", "properties": {}},
+    }
+
+    @pytest.mark.parametrize(
+        ("model_id", "with_tools", "without_tools"),
+        [
+            ("gpt-6.1-terra", "none", "high"),
+            ("gpt-6-luna", "none", "high"),
+            ("gpt-5.5", None, "high"),
+            ("gpt-5.4-mini", None, None),
+        ],
+    )
+    async def test_effort_sent_with_and_without_tools(
+        self, model_id, with_tools, without_tools
+    ):
+        """GPT-6 rejects function tools unless reasoning is turned off."""
+        client = _make_client()
+        provider = OpenAIProvider(client=client)
+        msgs = [PromptMessage(role="user", content="test")]
+        for tools, expected in (([self.TOOL], with_tools), (None, without_tools)):
+            await provider.send(msgs, model_id, tools=tools)
+            call = client.chat.completions.create.call_args.kwargs
+            assert call.get("reasoning_effort") == expected
+
+
 class TestStream:
     async def test_yields_content_chunks(self):
         chunks = [
@@ -418,6 +447,17 @@ class TestHealthCheck:
         client = _make_client()
         provider = OpenAIProvider(client=client)
         assert await provider.health_check() is True
+        call = client.chat.completions.create.call_args.kwargs
+        assert call["model"] in {m.model_id for m in await provider.list_models()}
+        # OpenAI answers 400 when reasoning uses up the whole allowance.
+        assert call["max_completion_tokens"] >= 64
+
+    async def test_other_hosts_are_asked_for_their_own_model(self):
+        client = _make_client()
+        provider = OpenAIProvider(client=client, provider_id="cloudflare")
+        assert await provider.health_check() is True
+        call = client.chat.completions.create.call_args.kwargs
+        assert call["model"].startswith("@cf/")
 
     async def test_unhealthy_on_error(self):
         client = _make_client()

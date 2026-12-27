@@ -35,7 +35,7 @@ Total tokens: 45,230 input + 32,100 output
 By model:
   anthropic:claude-opus-4-6: $0.8200 (15 calls)
   openai:gpt-5.2: $0.3145 (12 calls)
-  openai:gpt-5-mini: $0.1000 (8 calls)
+  openai:gpt-6-luna: $0.1000 (8 calls)
   Not broken down: $0.3000
 
 Unconfirmed: up to $0.0500 more, from requests that ended without a usage report

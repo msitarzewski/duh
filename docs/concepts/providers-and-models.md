@@ -13,46 +13,58 @@ duh ships with five built-in providers:
 
 | Provider | API | Models |
 |----------|-----|--------|
-| **Anthropic** | `api.anthropic.com` | Claude Opus 4.6, Claude Sonnet 4.6, Claude Sonnet 4.5, Claude Haiku 4.5 |
-| **OpenAI** | `api.openai.com` | GPT-5.2, GPT-5 mini, o3 |
-| **Google** | `generativelanguage.googleapis.com` | Gemini 3 Pro Preview, Gemini 3 Flash Preview, Gemini 2.5 Flash |
+| **Anthropic** | `api.anthropic.com` | Claude Opus 5.6, Claude Sonnet 5.6, Claude Haiku 5.5, Claude Opus 4.8, Claude Opus 4.7, Claude Opus 4.6, Claude Sonnet 4.6, Claude Haiku 4.5 |
+| **OpenAI** | `api.openai.com` | GPT-6.1 Terra, GPT-6 Luna, GPT-5.5, GPT-5.4, GPT-5.4 mini, GPT-5.2 |
+| **Google** | `generativelanguage.googleapis.com` | Gemini Helium, Gemini 3.8 Flash, Gemini 3.5 Flash, Gemini 3.5 Flash-Lite, Gemini 3.1 Pro, Gemini 3 Flash |
 | **Mistral** | `api.mistral.ai` | Mistral Large, Mistral Medium, Mistral Small, Codestral |
-| **Perplexity** | `api.perplexity.ai` | Sonar Pro, Sonar (challenger-only) |
+| **Perplexity** | `api.perplexity.ai` | Sonar, Sonar Pro, Sonar Reasoning Pro, Sonar Deep Research (challenger-only) |
 
 ## Supported models
+
+Prices are the providers' list prices, checked in December 2026, except Perplexity's: it no longer publishes prices for these models, so those are older figures. Some models charge more for long prompts, and duh accounts for that: Claude Haiku 5.5 above 100K tokens, Gemini 3.1 Pro above 200K and most GPT models above 272K.
 
 ### Anthropic (Claude)
 
 | Model | Context | Max Output | Input $/Mtok | Output $/Mtok |
 |-------|---------|------------|-------------|---------------|
-| Claude Opus 4.6 | 200K | 128K | $5.00 | $25.00 |
-| Claude Sonnet 4.6 | 200K | 64K | $3.00 | $15.00 |
-| Claude Sonnet 4.5 | 200K | 64K | $3.00 | $15.00 |
+| Claude Opus 5.6 | 1M | 128K | $4.00 | $20.00 |
+| Claude Sonnet 5.6 | 1M | 128K | $2.00 | $10.00 |
+| Claude Haiku 5.5 | 1M | 128K | $0.10 | $0.50 |
+| Claude Opus 4.8 | 1M | 128K | $5.00 | $25.00 |
+| Claude Opus 4.7 | 1M | 128K | $5.00 | $25.00 |
+| Claude Opus 4.6 | 1M | 128K | $5.00 | $25.00 |
+| Claude Sonnet 4.6 | 1M | 128K | $3.00 | $15.00 |
 | Claude Haiku 4.5 | 200K | 64K | $1.00 | $5.00 |
 
 ### OpenAI (GPT)
 
 | Model | Context | Max Output | Input $/Mtok | Output $/Mtok |
 |-------|---------|------------|-------------|---------------|
+| GPT-6.1 Terra | 1M | 128K | $1.00 | $5.00 |
+| GPT-6 Luna | 1M | 128K | $0.10 | $0.50 |
+| GPT-5.5 | 1M | 128K | $5.00 | $30.00 |
+| GPT-5.4 | 1M | 128K | $2.50 | $15.00 |
+| GPT-5.4 mini | 400K | 128K | $0.75 | $4.50 |
 | GPT-5.2 | 400K | 128K | $1.75 | $14.00 |
-| GPT-5 mini | 400K | 128K | $0.25 | $2.00 |
-| o3 | 200K | 100K | $2.00 | $8.00 |
 
 ### Google (Gemini)
 
 | Model | Context | Max Output | Input $/Mtok | Output $/Mtok |
 |-------|---------|------------|-------------|---------------|
-| Gemini 3 Pro Preview | 1M | 65K | $2.00 | $12.00 |
-| Gemini 3 Flash Preview | 1M | 65K | $0.50 | $3.00 |
-| Gemini 2.5 Flash | 1M | 65K | $0.15 | $0.60 |
+| Gemini Helium | 1M | 66K | $1.50 | $7.50 |
+| Gemini 3.8 Flash | 1M | 66K | $1.50 | $7.50 |
+| Gemini 3.5 Flash | 1M | 66K | $1.50 | $7.50 |
+| Gemini 3.5 Flash-Lite | 1M | 66K | $0.30 | $2.50 |
+| Gemini 3.1 Pro (Preview) | 1M | 66K | $2.00 | $12.00 |
+| Gemini 3 Flash (Preview) | 1M | 66K | $0.50 | $3.00 |
 
 ### Mistral
 
 | Model | Context | Max Output | Input $/Mtok | Output $/Mtok |
 |-------|---------|------------|-------------|---------------|
-| Mistral Large | 128K | 32K | $2.00 | $6.00 |
-| Mistral Medium | 128K | 32K | $2.70 | $8.10 |
-| Mistral Small | 128K | 32K | $0.20 | $0.60 |
+| Mistral Large | 1M | 32K | $0.70 | $2.10 |
+| Mistral Medium | 262K | 32K | $1.50 | $7.50 |
+| Mistral Small | 262K | 32K | $0.15 | $0.60 |
 | Codestral | 256K | 32K | $0.30 | $0.90 |
 
 ### Perplexity (challenger-only)
@@ -61,16 +73,20 @@ All Perplexity models are search-grounded and marked as **challenger-only** -- t
 
 | Model | Context | Max Output | Input $/Mtok | Output $/Mtok |
 |-------|---------|------------|-------------|---------------|
-| Sonar Pro | 200K | 8K | $3.00 | $15.00 |
 | Sonar | 128K | 8K | $1.00 | $1.00 |
+| Sonar Pro | 200K | 8K | $3.00 | $15.00 |
+| Sonar Reasoning Pro | 128K | 8K | $2.00 | $8.00 |
+| Sonar Deep Research | 128K | 8K | $2.00 | $8.00 |
 
 ## Model selection strategy
 
 duh automatically selects models for each phase:
 
-**Proposer selection**: The model with the highest output cost per million tokens is chosen as the proposer, using cost as a proxy for capability. Models marked as `proposer_eligible=False` (e.g. Perplexity's search-grounded models) are excluded from proposer selection. With default models, this means Claude Opus 4.6 proposes.
+**Proposer selection**: The model with the highest output cost per million tokens is chosen as the proposer, using cost as a proxy for capability. Models marked as `proposer_eligible=False` (e.g. Perplexity's search-grounded models) are excluded from proposer selection. With every provider configured, GPT-5.5 proposes.
 
 **Challenger selection**: Models different from the proposer are preferred (cross-model challenges are more effective). Challengers are sorted by output cost (strongest first) and the top N are selected (default: 2). If not enough different models exist, the proposer model fills remaining slots for same-model ensemble. All models (including challenger-only models) can participate as challengers.
+
+**Helper steps**: Classifying a question, splitting it into subtasks, and writing overviews, summaries and follow-up suggestions go to the model with the lowest input cost. If it fails, for example because its provider retired it, duh tries the next cheapest, up to three models.
 
 **Reviser**: Always the same model that proposed, since it's revising its own work.
 
@@ -88,7 +104,7 @@ Or in config:
 
 ```toml
 [consensus]
-panel = ["anthropic:claude-opus-4-6", "openai:gpt-5.2", "google:gemini-3-pro-preview"]
+panel = ["anthropic:claude-opus-4-6", "openai:gpt-5.2", "google:gemini-3.1-pro-preview"]
 ```
 
 **Proposer override** -- Force a specific model as proposer:
@@ -100,7 +116,7 @@ duh ask --proposer openai:gpt-5.2 "Your question"
 **Challenger override** -- Force specific challenger models:
 
 ```bash
-duh ask --challengers google:gemini-3-pro-preview,perplexity:sonar-pro "Your question"
+duh ask --challengers google:gemini-3.1-pro-preview,perplexity:sonar-pro "Your question"
 ```
 
 These options are also available in the REST API and WebSocket interface.

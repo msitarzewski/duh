@@ -446,7 +446,7 @@ async def _run_consensus(
 @click.option(
     "--challengers",
     default=None,
-    help="Count or model refs (e.g. 3 or openai:gpt-5,google:gemini-2.5-pro).",
+    help="Count or model refs (e.g. 3 or openai:gpt-5.5,google:gemini-3.8-flash).",
 )
 @click.pass_context
 def cli(
@@ -515,7 +515,7 @@ def cli(
 @click.option(
     "--challengers",
     default=None,
-    help="Count or model refs (e.g. 3 or openai:gpt-5,google:gemini-2.5-pro).",
+    help="Count or model refs (e.g. 3 or openai:gpt-5.5,google:gemini-3.8-flash).",
 )
 @click.option(
     "--panel",

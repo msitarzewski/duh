@@ -15,7 +15,6 @@ from duh.core.errors import ProviderError
 from duh.providers.base import PromptMessage
 
 if TYPE_CHECKING:
-    from duh.providers.base import ModelInfo
     from duh.providers.manager import ProviderManager
 
 logger = logging.getLogger(__name__)
@@ -40,11 +39,6 @@ class TaskType(enum.Enum):
     UNKNOWN = "unknown"
 
 
-def _cheapest_model(models: list[ModelInfo]) -> ModelInfo:
-    """Return the model with the lowest input cost."""
-    return min(models, key=lambda m: m.input_cost_per_mtok)
-
-
 async def classify_task_type(
     question: str,
     provider_manager: ProviderManager,
@@ -58,16 +52,13 @@ async def classify_task_type(
     if not models:
         return TaskType.UNKNOWN
 
-    cheapest = _cheapest_model(models)
-
     messages = [
         PromptMessage(role="system", content=_SYSTEM_PROMPT),
         PromptMessage(role="user", content=question),
     ]
 
     try:
-        response = await provider_manager.send(
-            cheapest.model_ref,
+        response = await provider_manager.send_to_cheapest(
             messages,
             temperature=0.0,
             response_format={

@@ -26,7 +26,7 @@ from duh.providers.base import (
     ToolCallData,
     with_deadline,
 )
-from duh.providers.catalog import MODEL_CATALOG, PROVIDER_CAPS
+from duh.providers.catalog import MODEL_CATALOG, PROVIDER_CAPS, cheapest_model_id
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -111,14 +111,9 @@ class PerplexityProvider:
         return [
             ModelInfo(
                 provider_id=PROVIDER_ID,
-                model_id=m["model_id"],
-                display_name=m["display_name"],
                 capabilities=_DEFAULT_CAPS,
-                context_window=m["context_window"],
-                max_output_tokens=m["max_output_tokens"],
-                input_cost_per_mtok=m["input_cost_per_mtok"],
-                output_cost_per_mtok=m["output_cost_per_mtok"],
                 proposer_eligible=False,
+                **m,
             )
             for m in _KNOWN_MODELS
         ]
@@ -310,8 +305,8 @@ class PerplexityProvider:
     async def health_check(self) -> bool:
         try:
             await self._client.chat.completions.create(
-                model="sonar",
-                max_tokens=1,
+                model=cheapest_model_id(_KNOWN_MODELS),
+                max_tokens=16,  # the API's minimum
                 messages=[{"role": "user", "content": "ping"}],
             )
         except Exception:
@@ -324,14 +319,9 @@ class PerplexityProvider:
             if m["model_id"] == model_id:
                 return ModelInfo(
                     provider_id=PROVIDER_ID,
-                    model_id=model_id,
-                    display_name=m["display_name"],
                     capabilities=_DEFAULT_CAPS,
-                    context_window=m["context_window"],
-                    max_output_tokens=m["max_output_tokens"],
-                    input_cost_per_mtok=m["input_cost_per_mtok"],
-                    output_cost_per_mtok=m["output_cost_per_mtok"],
                     proposer_eligible=False,
+                    **m,
                 )
         # Unknown model -- return generic info
         return ModelInfo(

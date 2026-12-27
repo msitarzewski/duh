@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
-from duh.core.errors import CostLimitExceededError, ModelNotFoundError
+from duh.core.errors import (
+    CostLimitExceededError,
+    InsufficientModelsError,
+    ModelNotFoundError,
+    ProviderAuthError,
+    ProviderError,
+    ProviderOverloadedError,
+)
 from duh.providers.base import ModelInfo, TokenUsage
 from duh.providers.manager import ProviderManager
 from tests.fixtures.providers import MockProvider
@@ -675,18 +684,15 @@ async def test_selectable_catalog_matches_dispatch_and_preserves_discovery():
 
 
 @pytest.fixture
-def grounding_window_open(monkeypatch):
-    """Pin today inside the Gemini 2.5 native grounding qualification window."""
-    from datetime import timedelta
+def flat_grounding_fee(monkeypatch):
+    """Give one Gemini model a flat grounding fee, the only kind that qualifies."""
+    from duh.providers.catalog import GROUNDING_FEE_PER_PROMPT
 
-    import duh.providers.manager as manager_module
-
-    day_before = manager_module.GEMINI_25_GROUNDING_QUALIFIED_UNTIL - timedelta(days=1)
-    monkeypatch.setattr(manager_module, "_today", lambda: day_before)
+    monkeypatch.setitem(GROUNDING_FEE_PER_PROMPT, "gemini-3.5-flash-lite", 0.035)
 
 
 async def test_native_grounding_reserves_injected_context_and_search_fee(
-    grounding_window_open,
+    flat_grounding_fee,
 ):
     from unittest.mock import MagicMock
 
@@ -713,7 +719,7 @@ async def test_native_grounding_reserves_injected_context_and_search_fee(
     client.aio.models.generate_content = check_reservation
     with manager.usage_scope() as ledger:
         result = await manager.send(
-            "google:gemini-2.5-flash",
+            "google:gemini-3.5-flash-lite",
             [PromptMessage("user", "Research")],
             web_search=True,
             max_tokens=1024,
@@ -726,7 +732,7 @@ async def test_native_grounding_reserves_injected_context_and_search_fee(
 
 
 async def test_native_search_cannot_dispatch_with_only_token_price_allowance(
-    grounding_window_open,
+    flat_grounding_fee,
 ):
     from duh.providers.base import PromptMessage
     from duh.providers.google import GoogleProvider
@@ -737,7 +743,7 @@ async def test_native_search_cannot_dispatch_with_only_token_price_allowance(
     await manager.register(GoogleProvider(client=client))
     with pytest.raises(CostLimitExceededError):
         await manager.send(
-            "google:gemini-2.5-flash",
+            "google:gemini-3.5-flash-lite",
             [PromptMessage("user", "Research")],
             web_search=True,
         )
@@ -745,7 +751,7 @@ async def test_native_search_cannot_dispatch_with_only_token_price_allowance(
 
 
 async def test_failed_native_search_keeps_context_and_fee_reserved(
-    grounding_window_open,
+    flat_grounding_fee,
 ):
     from duh.core.errors import ProviderTimeoutError
     from duh.providers.base import PromptMessage
@@ -761,7 +767,7 @@ async def test_failed_native_search_keeps_context_and_fee_reserved(
     with manager.usage_scope() as ledger:
         with pytest.raises(ProviderTimeoutError):
             await manager.send(
-                "google:gemini-2.5-flash",
+                "google:gemini-3.5-flash-lite",
                 [PromptMessage("user", "Research")],
                 web_search=True,
             )
@@ -769,10 +775,7 @@ async def test_failed_native_search_keeps_context_and_fee_reserved(
         assert not ledger.snapshot().usage_final
 
 
-async def test_native_grounding_qualification_expires_at_model_migration(monkeypatch):
-    from datetime import timedelta
-
-    import duh.providers.manager as manager_module
+async def test_per_query_grounding_stays_out_of_budgeted_runs():
     from duh.providers.base import PromptMessage
     from duh.providers.google import GoogleProvider
     from tests.unit.test_providers_google import _make_client
@@ -780,21 +783,17 @@ async def test_native_grounding_qualification_expires_at_model_migration(monkeyp
     client = _make_client()
     manager = ProviderManager(cost_hard_limit=5)
     await manager.register(GoogleProvider(client=client))
-    cutoff = manager_module.GEMINI_25_GROUNDING_QUALIFIED_UNTIL
-
-    monkeypatch.setattr(manager_module, "_today", lambda: cutoff - timedelta(days=1))
-    assert manager.budgeted_native_search("google:gemini-2.5-flash")
-
-    monkeypatch.setattr(manager_module, "_today", lambda: cutoff)
-    assert not manager.budgeted_native_search("google:gemini-2.5-flash")
+    assert not any(
+        manager.budgeted_native_search(m.model_ref) for m in manager.list_all_models()
+    )
     with manager.usage_scope() as ledger:
         result = await manager.send(
-            "google:gemini-2.5-flash",
+            "google:gemini-3.5-flash-lite",
             [PromptMessage("user", "Research")],
             web_search=True,
             max_tokens=64,
         )
-        # A bounded call after the cutoff dispatches without native grounding
+        # A bounded call dispatches without native grounding
         # and reserves no search fee.
         config = client.aio.models.generate_content.call_args.kwargs["config"]
         assert not any(tool.google_search for tool in config.tools or [])
@@ -881,3 +880,152 @@ async def test_cold_cache_long_context_admission_never_presumes_discount():
     with pytest.raises(CostLimitExceededError):
         await manager.send("openai:gpt-5.5", [PromptMessage("user", "x" * 300000)])
     client.chat.completions.create.assert_not_called()
+
+
+async def test_cache_writes_settle_at_their_own_price():
+    """GPT-6 bills most of a first prompt as a cache write."""
+    from duh.providers.openai import OpenAIProvider
+    from tests.unit.test_providers_openai import _make_client
+
+    provider = OpenAIProvider(client=_make_client())
+    terra = provider._resolve_model_info("gpt-6.1-terra")
+    usage = TokenUsage(10_000, 1000, cache_read_tokens=2000, cache_write_tokens=7000)
+    # 1,000 at $1.00, 2,000 at $0.05, 7,000 at $1.25 and 1,000 out at $5.00.
+    assert float(ProviderManager._usage_cost(terra, usage)) == pytest.approx(0.01485)
+    # Past 272K tokens, input doubles and output is half as much again.
+    large = TokenUsage(300_000, 1000, cache_write_tokens=300_000)
+    assert float(ProviderManager._usage_cost(terra, large)) == pytest.approx(0.7575)
+    with pytest.raises(ProviderError, match="cache usage"):
+        ProviderManager._usage_cost(
+            terra, TokenUsage(10, 1, cache_read_tokens=6, cache_write_tokens=5)
+        )
+
+
+async def test_budget_reserves_the_price_of_a_cache_write():
+    """A hold at the plain input price could be smaller than the bill."""
+    from duh.providers.base import PromptMessage
+    from duh.providers.openai import OpenAIProvider
+    from tests.unit.test_providers_openai import _make_client
+
+    client = _make_client()
+    client.base_url = "https://api.openai.com/v1/"
+    client.with_options.return_value = client
+    manager = ProviderManager(cost_hard_limit=5)
+    await manager.register(OpenAIProvider(client=client))
+    held = []
+    original = client.chat.completions.create
+
+    async def record_hold(**kwargs):
+        held.append(manager.usage_snapshot.uncertain_cost_usd)
+        return await original(**kwargs)
+
+    client.chat.completions.create = record_hold
+    message = [PromptMessage("user", "word " * 50_000)]
+    tokens = manager.estimate_input_tokens(message)
+    with manager.usage_scope():
+        await manager.send("openai:gpt-6.1-terra", message, max_tokens=1000)
+    assert held == [pytest.approx((tokens * 1.25 + 1000 * 5.00) / 1_000_000)]
+
+
+async def test_long_prompts_cost_more_on_haiku():
+    from unittest.mock import MagicMock
+
+    from duh.providers.anthropic import AnthropicProvider
+
+    provider = AnthropicProvider(client=MagicMock())
+    haiku = provider._resolve_model_info("claude-haiku-5-5")
+    cost = ProviderManager._usage_cost
+    assert float(cost(haiku, TokenUsage(100_000, 1000))) == pytest.approx(0.0105)
+    assert float(cost(haiku, TokenUsage(100_001, 1000))) == pytest.approx(0.0525005)
+
+
+class TestSendToCheapest:
+    """Helper calls survive a model being retired."""
+
+    async def _manager(self, *providers):
+        manager = ProviderManager()
+        for provider_id, cost, models in providers:
+            provider = MockProvider(
+                provider_id, dict.fromkeys(models, "ok"), input_cost=cost
+            )
+            await manager.register(provider)
+        return manager
+
+    def _fail(self, monkeypatch, manager, failures):
+        """Make some models fail, and record every model that was tried."""
+        tried = []
+        real = manager.send
+
+        async def send(model_ref, *args, **kwargs):
+            tried.append(model_ref)
+            for prefix, error in failures.items():
+                if model_ref.startswith(prefix):
+                    raise error("p", "boom")
+            return await real(model_ref, *args, **kwargs)
+
+        monkeypatch.setattr(manager, "send", send)
+        return tried
+
+    async def test_missing_model_moves_to_the_next_cheapest(self, monkeypatch):
+        manager = await self._manager(("b", 2.0, ["m"]), ("a", 1.0, ["old", "new"]))
+        tried = self._fail(monkeypatch, manager, {"a:old": ModelNotFoundError})
+        response = await manager.send_to_cheapest([])
+        assert response.model_info.model_ref == "a:new"
+        assert tried == ["a:old", "a:new"]
+
+    @pytest.mark.parametrize("error", [ProviderAuthError, ProviderOverloadedError])
+    async def test_other_failures_skip_the_whole_provider(self, monkeypatch, error):
+        manager = await self._manager(("b", 2.0, ["m"]), ("a", 1.0, ["x", "y"]))
+        tried = self._fail(monkeypatch, manager, {"a:": error})
+        response = await manager.send_to_cheapest([])
+        assert response.model_info.model_ref == "b:m"
+        assert tried == ["a:x", "b:m"]
+
+    async def test_gives_up_after_three_models(self, monkeypatch):
+        manager = await self._manager(("a", 1.0, ["1", "2", "3", "4"]))
+        tried = self._fail(monkeypatch, manager, {"a:": ModelNotFoundError})
+        with pytest.raises(ModelNotFoundError):
+            await manager.send_to_cheapest([])
+        assert tried == ["a:1", "a:2", "a:3"]
+
+    async def test_budget_errors_are_not_retried(self, monkeypatch):
+        manager = await self._manager(("a", 1.0, ["1", "2"]))
+        send = AsyncMock(side_effect=CostLimitExceededError(1, 2))
+        monkeypatch.setattr(manager, "send", send)
+        with pytest.raises(CostLimitExceededError):
+            await manager.send_to_cheapest([])
+        assert send.await_count == 1
+
+    async def test_no_models(self):
+        with pytest.raises(InsufficientModelsError):
+            await ProviderManager().send_to_cheapest([])
+
+
+async def test_default_debaters_only_change_on_purpose():
+    """The priciest models debate by default, so a new entry can raise costs."""
+    from unittest.mock import MagicMock
+
+    from duh.consensus.handlers import select_challengers, select_proposer
+    from duh.providers.anthropic import AnthropicProvider
+    from duh.providers.google import GoogleProvider
+    from duh.providers.mistral import MistralProvider
+    from duh.providers.openai import OpenAIProvider
+    from duh.providers.perplexity import PerplexityProvider
+
+    manager = ProviderManager()
+    for provider in (
+        AnthropicProvider,
+        OpenAIProvider,
+        GoogleProvider,
+        MistralProvider,
+        PerplexityProvider,
+    ):
+        await manager.register(provider(client=MagicMock()))
+    proposer = select_proposer(manager)
+    assert proposer == "openai:gpt-5.5"
+    assert select_challengers(manager, proposer, count=4) == [
+        "anthropic:claude-opus-4-8",
+        "perplexity:sonar-pro",
+        "google:gemini-3.1-pro-preview",
+        "mistral:mistral-medium-latest",
+    ]

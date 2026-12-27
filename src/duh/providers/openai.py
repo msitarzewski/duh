@@ -38,6 +38,9 @@ from duh.providers.catalog import (
     MODEL_CATALOG,
     NO_TEMPERATURE_MODELS,
     PROVIDER_CAPS,
+    REASONING_EFFORT_MODELS,
+    TOOLS_WITHOUT_REASONING_MODELS,
+    cheapest_model_id,
 )
 from duh.providers.temperature import (
     is_temperature_error,
@@ -58,17 +61,6 @@ _SEARCH_MODELS: set[str] = {
     "gpt-5-search-api",
     "gpt-4o-search-preview",
     "gpt-4o-mini-search-preview",
-}
-
-# GPT-5.x models support reasoning_effort but don't always reason by default.
-# Dedicated reasoning models (o3, o3-mini, o4-mini) always reason at full capacity.
-_REASONING_EFFORT_MODELS: set[str] = {
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-5-nano",
-    "gpt-5.2",
-    "gpt-5.4",
-    "gpt-5.5",
 }
 
 
@@ -282,18 +274,9 @@ class OpenAIProvider:
         return [
             ModelInfo(
                 provider_id=self._provider_id,
-                model_id=m["model_id"],
-                display_name=m["display_name"],
                 capabilities=self._caps,
-                context_window=m["context_window"],
-                max_output_tokens=m["max_output_tokens"],
-                input_cost_per_mtok=m["input_cost_per_mtok"],
-                output_cost_per_mtok=m["output_cost_per_mtok"],
                 pricing_known=self._catalog_pricing_qualified(),
-                cached_input_cost_per_mtok=m.get("cached_input_cost_per_mtok"),
-                long_context_threshold=m.get("long_context_threshold"),
-                long_input_multiplier=m.get("long_input_multiplier", 1.0),
-                long_output_multiplier=m.get("long_output_multiplier", 1.0),
+                **m,
             )
             for m in self._known_models
         ]
@@ -362,15 +345,18 @@ class OpenAIProvider:
                 }
                 for t in tools
             ]
-        else:
-            # reasoning_effort is incompatible with function tools on
-            # /v1/chat/completions for gpt-5.x models.
-            if model_id in _REASONING_EFFORT_MODELS:
-                kwargs["reasoning_effort"] = "medium" if budgeted_call.get() else "high"
+            if model_id in TOOLS_WITHOUT_REASONING_MODELS:
+                kwargs["reasoning_effort"] = "none"
+        elif model_id in REASONING_EFFORT_MODELS:
+            # Never sent with function tools: /v1/chat/completions rejects the
+            # combination.
+            kwargs["reasoning_effort"] = "medium" if budgeted_call.get() else "high"
         if web_search and model_id in _SEARCH_MODELS:
             kwargs["web_search_options"] = {}
 
-        if model_id in {"gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-5-mini"}:
+        if self._provider_id == PROVIDER_ID and any(
+            m["model_id"] == model_id for m in self._known_models
+        ):
             import hashlib
 
             # Stable per-question/role routing, never an API key or raw user text.
@@ -490,7 +476,7 @@ class OpenAIProvider:
         }
         if not omit_temperature(model_id, _NO_TEMPERATURE_MODELS):
             kwargs["temperature"] = temperature
-        if model_id in _REASONING_EFFORT_MODELS:
+        if model_id in REASONING_EFFORT_MODELS:
             kwargs["reasoning_effort"] = "medium" if budgeted_call.get() else "high"
         if stop_sequences:
             kwargs["stop"] = stop_sequences
@@ -677,8 +663,10 @@ class OpenAIProvider:
             return bool(await self.list_models())
         try:
             await self._client.chat.completions.create(
-                model="gpt-5-mini",
-                max_completion_tokens=1,
+                model=cheapest_model_id(self._known_models),
+                # Reasoning counts toward the limit, and OpenAI returns an error
+                # when it leaves no room for a reply.
+                max_completion_tokens=256,
                 messages=[{"role": "user", "content": "ping"}],
             )
         except Exception:
@@ -713,18 +701,9 @@ class OpenAIProvider:
             if m["model_id"] == model_id:
                 return ModelInfo(
                     provider_id=self._provider_id,
-                    model_id=model_id,
-                    display_name=m["display_name"],
                     capabilities=self._caps,
-                    context_window=m["context_window"],
-                    max_output_tokens=m["max_output_tokens"],
-                    input_cost_per_mtok=m["input_cost_per_mtok"],
-                    output_cost_per_mtok=m["output_cost_per_mtok"],
                     pricing_known=self._catalog_pricing_qualified(),
-                    cached_input_cost_per_mtok=m.get("cached_input_cost_per_mtok"),
-                    long_context_threshold=m.get("long_context_threshold"),
-                    long_input_multiplier=m.get("long_input_multiplier", 1.0),
-                    long_output_multiplier=m.get("long_output_multiplier", 1.0),
+                    **m,
                 )
         # Unknown model — return generic info
         return ModelInfo(

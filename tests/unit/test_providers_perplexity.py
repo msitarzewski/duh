@@ -324,6 +324,8 @@ class TestHealthCheck:
         client = _make_client()
         provider = PerplexityProvider(client=client)
         assert await provider.health_check() is True
+        call = client.chat.completions.create.call_args.kwargs
+        assert call["max_tokens"] >= 16  # the API rejects anything smaller
         # Verify it uses the "sonar" model (cheapest)
         call_kwargs = client.chat.completions.create.call_args.kwargs
         assert call_kwargs["model"] == "sonar"

@@ -27,7 +27,12 @@ from duh.providers.base import (
     official_endpoint_matches,
     with_deadline,
 )
-from duh.providers.catalog import MODEL_CATALOG, PROVIDER_CAPS
+from duh.providers.catalog import (
+    GROUNDING_FEE_PER_PROMPT,
+    MODEL_CATALOG,
+    PROVIDER_CAPS,
+    cheapest_model_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -112,14 +117,9 @@ class GoogleProvider:
         return [
             ModelInfo(
                 provider_id=PROVIDER_ID,
-                model_id=m["model_id"],
-                display_name=m["display_name"],
                 capabilities=_DEFAULT_CAPS,
-                context_window=m["context_window"],
-                max_output_tokens=m["max_output_tokens"],
-                input_cost_per_mtok=m["input_cost_per_mtok"],
-                output_cost_per_mtok=m["output_cost_per_mtok"],
                 pricing_known=self._catalog_pricing_qualified(),
+                **m,
             )
             for m in _KNOWN_MODELS
         ]
@@ -258,8 +258,8 @@ class GoogleProvider:
             output_tokens=output_tokens,
             # Ignore account-wide free allowances: reserve/catalog-charge the
             # published paid tier, including unsuccessful bookkeeping receipts.
-            search_cost_usd=0.035
-            if grounded and model_id in {"gemini-2.5-pro", "gemini-2.5-flash"}
+            search_cost_usd=GROUNDING_FEE_PER_PROMPT.get(model_id, 0.0)
+            if grounded
             else 0.0,
         )
         model_info = self._resolve_model_info(model_id)
@@ -319,7 +319,7 @@ class GoogleProvider:
     async def health_check(self) -> bool:
         try:
             await self._client.aio.models.generate_content(
-                model="gemini-2.5-flash",
+                model=cheapest_model_id(_KNOWN_MODELS),
                 contents="ping",
                 config=genai.types.GenerateContentConfig(max_output_tokens=1),
             )
@@ -333,14 +333,9 @@ class GoogleProvider:
             if m["model_id"] == model_id:
                 return ModelInfo(
                     provider_id=PROVIDER_ID,
-                    model_id=model_id,
-                    display_name=m["display_name"],
                     capabilities=_DEFAULT_CAPS,
-                    context_window=m["context_window"],
-                    max_output_tokens=m["max_output_tokens"],
-                    input_cost_per_mtok=m["input_cost_per_mtok"],
-                    output_cost_per_mtok=m["output_cost_per_mtok"],
                     pricing_known=self._catalog_pricing_qualified(),
+                    **m,
                 )
         return ModelInfo(
             provider_id=PROVIDER_ID,

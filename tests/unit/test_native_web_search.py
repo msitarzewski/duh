@@ -163,7 +163,7 @@ class TestGoogleNativeSearch:
         provider = GoogleProvider(client=mock_client)
         await provider.send(
             _MESSAGES,
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
             web_search=True,
         )
 
@@ -200,7 +200,7 @@ class TestGoogleNativeSearch:
         provider = GoogleProvider(client=mock_client)
         await provider.send(
             _MESSAGES,
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
             tools=[func_tool],
             web_search=True,
         )
@@ -231,7 +231,7 @@ class TestGoogleNativeSearch:
         provider = GoogleProvider(client=mock_client)
         await provider.send(
             _MESSAGES,
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
             web_search=False,
         )
 
