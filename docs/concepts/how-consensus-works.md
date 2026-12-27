@@ -175,7 +175,7 @@ Models can use tools during the PROPOSE and CHALLENGE phases to access external 
 | Tool | Description | Config key |
 |------|-------------|------------|
 | **Web search** | Search the web using DuckDuckGo (or custom backend) | `tools.web_search` |
-| **Code execution** | Run Python code in a sandboxed environment | `tools.code_execution` |
+| **Code execution** | Run Python code on your machine, without a sandbox; off by default | `tools.code_execution` |
 | **File read** | Read local text files from one directory you choose; off until you set it | `tools.file_read_allowed_dir` |
 
 ### How tools work
@@ -196,7 +196,7 @@ backend = "auto"   # Brave Search API with BRAVE_API_KEY, else free scraping
 max_results = 5
 
 [tools.code_execution]
-enabled = true
+enabled = false    # Read the safety warning in the Config Reference first
 timeout = 30
 ```
 
