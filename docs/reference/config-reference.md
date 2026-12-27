@@ -154,7 +154,7 @@ duh never falls back from `mcp` to another backend. Without a `connection_file` 
 | `max_output` | int | `10000` | Maximum output characters captured from execution. |
 
 !!! warning "Code execution safety"
-    Code execution runs in the local environment. Enable only when you trust the models' tool use. Consider using Docker for isolation.
+    Code written by the models runs as a normal Python process under your user account. There is no sandbox: it can use the network and read, change or delete anything your account can, including files that hold API keys. With `duh serve`, questions from any API user can trigger it. Leave it off unless you accept that, and prefer running duh in a container that holds only what it needs.
 
 ## `[voting]`
 
