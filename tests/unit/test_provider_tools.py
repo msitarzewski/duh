@@ -481,7 +481,7 @@ class TestGoogleToolForwarding:
 
         client = _google_make_client()
         provider = GoogleProvider(client=client)
-        await provider.send(USER_MSG, "gemini-2.5-flash", tools=SAMPLE_TOOLS)
+        await provider.send(USER_MSG, "gemini-3.5-flash-lite", tools=SAMPLE_TOOLS)
         call_kwargs = client.aio.models.generate_content.call_args
         config = call_kwargs.kwargs["config"]
         # Google wraps tools in genai.types.Tool with function_declarations
@@ -493,7 +493,7 @@ class TestGoogleToolForwarding:
 
         client = _google_make_client()
         provider = GoogleProvider(client=client)
-        await provider.send(USER_MSG, "gemini-2.5-flash")
+        await provider.send(USER_MSG, "gemini-3.5-flash-lite")
         call_kwargs = client.aio.models.generate_content.call_args
         config = call_kwargs.kwargs["config"]
         # When tools is not passed, the real config object won't have tools set
@@ -504,7 +504,7 @@ class TestGoogleToolForwarding:
 
         client = _google_make_client()
         provider = GoogleProvider(client=client)
-        await provider.send(USER_MSG, "gemini-2.5-flash", response_format="json")
+        await provider.send(USER_MSG, "gemini-3.5-flash-lite", response_format="json")
         call_kwargs = client.aio.models.generate_content.call_args
         config = call_kwargs.kwargs["config"]
         assert config.response_mime_type == "application/json"
@@ -522,7 +522,9 @@ class TestGoogleToolCallParsing:
         )
         client = _google_make_client(response)
         provider = GoogleProvider(client=client)
-        resp = await provider.send(USER_MSG, "gemini-2.5-flash", tools=SAMPLE_TOOLS)
+        resp = await provider.send(
+            USER_MSG, "gemini-3.5-flash-lite", tools=SAMPLE_TOOLS
+        )
         assert resp.tool_calls is not None
         assert len(resp.tool_calls) == 1
         tc = resp.tool_calls[0]
@@ -545,7 +547,9 @@ class TestGoogleToolCallParsing:
         )
         client = _google_make_client(response)
         provider = GoogleProvider(client=client)
-        resp = await provider.send(USER_MSG, "gemini-2.5-flash", tools=SAMPLE_TOOLS)
+        resp = await provider.send(
+            USER_MSG, "gemini-3.5-flash-lite", tools=SAMPLE_TOOLS
+        )
         assert resp.tool_calls is not None
         assert len(resp.tool_calls) == 2
 
@@ -558,7 +562,9 @@ class TestGoogleToolCallParsing:
         response = _google_make_response_with_function_calls(text="No tools needed")
         client = _google_make_client(response)
         provider = GoogleProvider(client=client)
-        resp = await provider.send(USER_MSG, "gemini-2.5-flash", tools=SAMPLE_TOOLS)
+        resp = await provider.send(
+            USER_MSG, "gemini-3.5-flash-lite", tools=SAMPLE_TOOLS
+        )
         assert resp.tool_calls is None
 
     @_PATCH_TOOL
@@ -572,7 +578,9 @@ class TestGoogleToolCallParsing:
         )
         client = _google_make_client(response)
         provider = GoogleProvider(client=client)
-        resp = await provider.send(USER_MSG, "gemini-2.5-flash", tools=SAMPLE_TOOLS)
+        resp = await provider.send(
+            USER_MSG, "gemini-3.5-flash-lite", tools=SAMPLE_TOOLS
+        )
         assert resp.tool_calls is not None
         assert len(resp.tool_calls) == 1
         assert json.loads(resp.tool_calls[0].arguments) == {}
@@ -588,7 +596,7 @@ class TestGoogleToolCallParsing:
         response.usage_metadata.candidates_token_count = 0
         client = _google_make_client(response)
         provider = GoogleProvider(client=client)
-        resp = await provider.send(USER_MSG, "gemini-2.5-flash")
+        resp = await provider.send(USER_MSG, "gemini-3.5-flash-lite")
         assert resp.tool_calls is None
 
     async def test_candidate_with_no_content(self) -> None:
@@ -604,5 +612,5 @@ class TestGoogleToolCallParsing:
         response.usage_metadata.candidates_token_count = 0
         client = _google_make_client(response)
         provider = GoogleProvider(client=client)
-        resp = await provider.send(USER_MSG, "gemini-2.5-flash")
+        resp = await provider.send(USER_MSG, "gemini-3.5-flash-lite")
         assert resp.tool_calls is None

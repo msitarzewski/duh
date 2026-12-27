@@ -28,14 +28,14 @@ duh models
 
 ```
 anthropic:
-  Claude Opus 4.6 (claude-opus-4-6)  ctx:200,000  in:$5.0/Mtok  out:$25.0/Mtok
-  Claude Sonnet 4.5 (claude-sonnet-4-5-20250929)  ctx:200,000  in:$3.0/Mtok  out:$15.0/Mtok
-  Claude Haiku 4.5 (claude-haiku-4-5-20251001)  ctx:200,000  in:$1.0/Mtok  out:$5.0/Mtok
+  Claude Opus 5.6 (claude-opus-5-6)  ctx:1,000,000  in:$4.0/Mtok  out:$20.0/Mtok
+  Claude Sonnet 5.6 (claude-sonnet-5-6)  ctx:1,000,000  in:$2.0/Mtok  out:$10.0/Mtok
+  Claude Haiku 5.5 (claude-haiku-5-5)  ctx:1,000,000  in:$0.1/Mtok  out:$0.5/Mtok
 
 openai:
-  GPT-5.2 (gpt-5.2)  ctx:400,000  in:$1.75/Mtok  out:$14.0/Mtok
-  GPT-5 mini (gpt-5-mini)  ctx:400,000  in:$0.25/Mtok  out:$2.0/Mtok
-  o3 (o3)  ctx:200,000  in:$2.0/Mtok  out:$8.0/Mtok
+  GPT-6.1 Terra (gpt-6.1-terra)  ctx:1,050,000  in:$1.0/Mtok  out:$5.0/Mtok
+  GPT-6 Luna (gpt-6-luna)  ctx:1,050,000  in:$0.1/Mtok  out:$0.5/Mtok
+  GPT-5.5 (gpt-5.5)  ctx:1,050,000  in:$5.0/Mtok  out:$30.0/Mtok
 ```
 
 Each model shows:

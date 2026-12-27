@@ -238,14 +238,10 @@ async def handle_decompose(
         msg = "No models available for decomposition"
         raise ConsensusError(msg)
 
-    # Use cheapest model for decomposition (utility task)
-    cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-
     messages = build_decompose_prompt(ctx.question, max_subtasks=max_subtasks)
 
     try:
-        response = await provider_manager.send(
-            cheapest.model_ref,
+        response = await provider_manager.send_to_cheapest(
             messages,
             max_tokens=2048,
             temperature=0.3,
@@ -255,13 +251,17 @@ async def handle_decompose(
                     "subtasks": {
                         "items": {
                             "additionalProperties": False,
+                            # Models write fields in this order, so it has to
+                            # match the prompt: asked for dependencies before
+                            # labels, Haiku 5.5 returned one placeholder
+                            # subtask in 5 of 40 tries (0 of 40 this way).
                             "properties": {
+                                "label": {"type": "string"},
+                                "description": {"type": "string"},
                                 "dependencies": {
                                     "items": {"type": "string"},
                                     "type": "array",
                                 },
-                                "description": {"type": "string"},
-                                "label": {"type": "string"},
                             },
                             "required": ["label", "description", "dependencies"],
                             "type": "object",

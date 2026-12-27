@@ -82,7 +82,7 @@ Or use a `.env` file (see `.env.example`). Install from this repository; the PyP
 - **Executive overview** -- Auto-generated summary of key decision points after consensus completes.
 
 ### Infrastructure
-- **17 models across 5 providers** -- Claude (Opus/Sonnet/Haiku), GPT (5.4/5.2/5 mini/o3), Gemini (3.1 Pro/3 Pro/3 Flash/2.5 Pro/2.5 Flash), Mistral (Large/Medium/Small/Codestral), Perplexity (Sonar/Sonar Pro/Reasoning Pro/Deep Research).
+- **28 models across 5 providers** -- Claude (Opus/Sonnet/Haiku), GPT (6.1 Terra/6 Luna/5.5/5.4/5.4 mini/5.2), Gemini (Helium/3.8 Flash/3.5 Flash/3.5 Flash-Lite/3.1 Pro/3 Flash), Mistral (Large/Medium/Small/Codestral), Perplexity (Sonar/Sonar Pro/Reasoning Pro/Deep Research).
 - **Local models** -- Ollama and LM Studio via the OpenAI-compatible API. Mix cloud and local in the same consensus.
 - **Authentication** -- JWT auth with user accounts, RBAC (admin/contributor/viewer), password reset via SMTP email.
 - **Persistent memory** -- SQLite or PostgreSQL. Every thread, turn, contribution, decision, vote, subtask, and citation stored.
@@ -222,10 +222,10 @@ API key auth, rate limiting, and JWT authentication included. Full reference: [d
 
 | Provider | Models | Context | Notes |
 |----------|--------|---------|-------|
-| **Anthropic** | Claude Opus 4.6, Sonnet 4.6, Sonnet 4.5, Haiku 4.5 | 200K | Native web search |
-| **OpenAI** | GPT-5.4, GPT-5.2, GPT-5 mini, o3 | 200K-1M | Search on select models |
-| **Google** | Gemini 3.1 Pro, 3 Pro, 3 Flash, 2.5 Pro, 2.5 Flash | 1M | Native grounding search |
-| **Mistral** | Large, Medium, Small, Codestral | 128-256K | Native web search |
+| **Anthropic** | Claude Opus 5.6, Sonnet 5.6, Haiku 5.5, Opus 4.8, Opus 4.7, Opus 4.6, Sonnet 4.6, Haiku 4.5 | 200K-1M | Native web search |
+| **OpenAI** | GPT-6.1 Terra, GPT-6 Luna, GPT-5.5, GPT-5.4, GPT-5.4 mini, GPT-5.2 | 400K-1M | Search on select models |
+| **Google** | Gemini Helium, 3.8 Flash, 3.5 Flash, 3.5 Flash-Lite, 3.1 Pro, 3 Flash | 1M | Native grounding search |
+| **Mistral** | Large, Medium, Small, Codestral | 256K-1M | Native web search |
 | **Perplexity** | Sonar, Sonar Pro, Reasoning Pro, Deep Research | 128-200K | Always searches (challenger-only) |
 | **Local** | Any Ollama or LM Studio model | Varies | Via OpenAI-compatible API |
 

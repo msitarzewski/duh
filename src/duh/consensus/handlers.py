@@ -981,9 +981,9 @@ async def handle_commit(
 
 
 # Output allowances for the cheapest-model helper calls. Reasoning models
-# (gpt-5-mini) count reasoning tokens here: classification measured 220-350
-# tokens and follow-ups 625-910, so the old 200/1,000 limits returned empty
-# responses and every decision fell back to the default domain cap.
+# count reasoning tokens here: classification measured 220-350 tokens and
+# follow-ups 625-910, so the old 200/1,000 limits returned empty responses and
+# every decision fell back to the default domain cap.
 _UTILITY_MAX_TOKENS = 2000
 _FOLLOWUP_MAX_TOKENS = 4000
 
@@ -1001,8 +1001,6 @@ async def _classify_decision(
     models = provider_manager.list_selectable_models()
     if not models:
         return None
-
-    cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
 
     prompt = (
         "Classify this decision into taxonomy fields. "
@@ -1025,8 +1023,7 @@ async def _classify_decision(
     )
 
     try:
-        response = await provider_manager.send(
-            cheapest.model_ref,
+        response = await provider_manager.send_to_cheapest(
             [PromptMessage(role="user", content=prompt)],
             max_tokens=_UTILITY_MAX_TOKENS,
             temperature=0.3,
@@ -1081,8 +1078,6 @@ async def generate_overview(
     if not models:
         return None
 
-    cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-
     dissent_part = ""
     if ctx.dissent:
         dissent_part = f"\nDissenting view: {ctx.dissent}"
@@ -1102,8 +1097,7 @@ async def generate_overview(
     )
 
     try:
-        response = await provider_manager.send(
-            cheapest.model_ref,
+        response = await provider_manager.send_to_cheapest(
             [PromptMessage(role="user", content=prompt)],
             max_tokens=2000,
             temperature=0.5,
@@ -1137,8 +1131,6 @@ async def generate_followups(
     if not models:
         return []
 
-    cheapest = min(models, key=lambda m: m.input_cost_per_mtok)
-
     challenges_summary = ""
     for ch in ctx.challenges:
         challenges_summary += f"\n- [{ch.model_ref}] ({ch.framing}): {ch.content[:200]}"
@@ -1159,8 +1151,7 @@ async def generate_followups(
     )
 
     try:
-        response = await provider_manager.send(
-            cheapest.model_ref,
+        response = await provider_manager.send_to_cheapest(
             [PromptMessage(role="user", content=prompt)],
             max_tokens=_FOLLOWUP_MAX_TOKENS,
             temperature=0.7,

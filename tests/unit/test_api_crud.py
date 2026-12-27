@@ -271,7 +271,7 @@ class TestModels:
             ),
             FakeModelInfo(
                 provider_id="anthropic",
-                model_id="claude-sonnet-4-5-20250929",
+                model_id="claude-sonnet-4-6",
                 display_name="Claude Sonnet 4.5",
                 context_window=200000,
                 max_output_tokens=8192,
@@ -291,7 +291,7 @@ class TestModels:
 
         model_ids = {m["model_id"] for m in data["models"]}
         assert "gpt-4o" in model_ids
-        assert "claude-sonnet-4-5-20250929" in model_ids
+        assert "claude-sonnet-4-6" in model_ids
 
     async def test_correct_fields(self) -> None:
         pm = FakeProviderManager(
@@ -351,7 +351,7 @@ class TestCost:
         await _seed_contribution(
             app,
             turn_id,
-            "anthropic:claude-sonnet-4-5-20250929",
+            "anthropic:claude-sonnet-4-6",
             input_tokens=300,
             output_tokens=800,
             cost_usd=0.008,

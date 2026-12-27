@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from duh.core.errors import (
     ConfigError,
     CostLimitExceededError,
+    InsufficientModelsError,
     ModelNotFoundError,
     ProviderError,
     TokenLimitExceededError,
 )
 from duh.providers.base import budgeted_call
+from duh.providers.catalog import GROUNDING_FEE_PER_PROMPT
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -31,15 +33,10 @@ if TYPE_CHECKING:
         PromptMessage,
         TokenUsage,
     )
+logger = logging.getLogger(__name__)
 
-# Google's announced automatic Gemini 2.5 model migration begins on this date and
-# invalidates the qualified fixed-fee native grounding envelope.
-GEMINI_25_GROUNDING_QUALIFIED_UNTIL = date(2026, 12, 1)
-
-
-def _today() -> date:
-    """Current local date; a seam so tests can pin the qualification window."""
-    return date.today()
+# Different models a helper call may try before giving up.
+_HELPER_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +278,7 @@ class ProviderManager:
                 return f"Invalid pricing for {info.model_ref}"
         for optional_price in (
             info.cached_input_cost_per_mtok,
+            info.cache_write_cost_per_mtok,
             info.long_input_multiplier,
             info.long_output_multiplier,
         ):
@@ -327,7 +325,8 @@ class ProviderManager:
         info = self.get_model_info(model_ref)
         tokens = self.estimate_input_tokens(messages) + 512
         output = self.output_token_limit(model_ref, requested)
-        input_rate, output_rate = info.input_cost_per_mtok, info.output_cost_per_mtok
+        input_rate = info.cold_input_cost_per_mtok
+        output_rate = info.output_cost_per_mtok
         if (
             info.long_context_threshold is not None
             and tokens > info.long_context_threshold
@@ -344,7 +343,7 @@ class ProviderManager:
             return True
         tokens = self.estimate_input_tokens(messages) + 2048
         output = self.output_token_limit(info.model_ref, 32768)
-        input_rate = info.input_cost_per_mtok
+        input_rate = info.cold_input_cost_per_mtok
         output_rate = info.output_cost_per_mtok
         if (
             info.long_context_threshold is not None
@@ -366,9 +365,9 @@ class ProviderManager:
     def budgeted_native_search(self, model_ref: str) -> bool:
         """True only when the adapter's routing and native search envelope qualify.
 
-        Gemini2.5 bills a fixed fee per grounded prompt, not an unbounded query
-        count. Never infer this policy from a generic capability or proxy URL.
-        Its announced automatic model migration invalidates this qualification.
+        Only a flat fee per grounded prompt can be reserved; a charge per query
+        has no ceiling. Never infer this policy from a generic capability or
+        proxy URL.
         """
         from duh.providers.google import GoogleProvider
 
@@ -377,8 +376,7 @@ class ProviderManager:
             isinstance(provider, GoogleProvider)
             and type(provider) is GoogleProvider
             and provider._catalog_pricing_qualified()
-            and model_id in {"gemini-2.5-pro", "gemini-2.5-flash"}
-            and _today() < GEMINI_25_GROUNDING_QUALIFIED_UNTIL
+            and model_id in GROUNDING_FEE_PER_PROMPT
         )
 
     def output_token_limit(self, model_ref: str, requested: int) -> int:
@@ -533,7 +531,11 @@ class ProviderManager:
             messages, tools=tools, response_format=response_format
         )
         output_tokens = self.output_token_limit(model_ref, max_tokens)
-        input_rate = Decimal(str(info.input_cost_per_mtok)) / 1_000_000
+        search_reservation = Decimal(0)
+        if web_search and bounded:
+            input_tokens = max(input_tokens, info.context_window)
+            search_reservation = Decimal(str(GROUNDING_FEE_PER_PROMPT[info.model_id]))
+        input_rate = Decimal(str(info.cold_input_cost_per_mtok)) / 1_000_000
         output_rate = Decimal(str(info.output_cost_per_mtok)) / 1_000_000
         # Admission assumes a cold cache and the highest possible context tier.
         # A cache hit is a received settlement fact, never a pre-send promise.
@@ -543,14 +545,6 @@ class ProviderManager:
         ):
             input_rate *= Decimal(str(info.long_input_multiplier))
             output_rate *= Decimal(str(info.long_output_multiplier))
-        search_reservation = Decimal(0)
-        if web_search and bounded:
-            input_tokens = max(input_tokens, info.context_window)
-            # Gemini2.5Pro's >200K tier applies to the worst-case envelope.
-            if info.model_id == "gemini-2.5-pro":
-                input_rate = Decimal("2.50") / 1_000_000
-                output_rate = Decimal("15.00") / 1_000_000
-            search_reservation = Decimal("0.035")
         input_cost = input_tokens * input_rate + search_reservation
         for ledger in ledgers:
             if ledger.token_limit:
@@ -688,11 +682,58 @@ class ProviderManager:
                     "cost_usd": float(exact_cost),
                     "input_rate_per_million": info.input_cost_per_mtok,
                     "cached_input_rate_per_million": info.cached_input_cost_per_mtok,
+                    "cache_write_rate_per_million": info.cache_write_cost_per_mtok,
                     "output_rate_per_million": info.output_cost_per_mtok,
                 },
                 call_id,
             )
         return response
+
+    async def send_to_cheapest(
+        self,
+        messages: list[PromptMessage],
+        *,
+        max_tokens: int = 4096,
+        temperature: float = 0.7,
+        response_format: str | dict[str, object] | None = None,
+    ) -> ModelResponse:
+        """Send a helper request to the cheapest model that can answer it.
+
+        Providers retire models without warning duh, so a model that fails is
+        skipped for the next cheapest. A missing model says nothing about its
+        provider's other models; any other failure skips the whole provider.
+
+        Raises:
+            InsufficientModelsError: If no models are available.
+            ProviderError: The last failure, if every attempt failed.
+        """
+        failure: ProviderError | None = None
+        attempts = 0
+        failed_providers: set[str] = set()
+        for info in sorted(
+            self.list_selectable_models(), key=lambda m: m.input_cost_per_mtok
+        ):
+            if info.provider_id in failed_providers:
+                continue
+            if attempts == _HELPER_ATTEMPTS:
+                break
+            attempts += 1
+            try:
+                return await self.send(
+                    info.model_ref,
+                    messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    response_format=response_format,
+                )
+            except ProviderError as exc:
+                logger.warning("Helper model %s failed: %s", info.model_ref, exc)
+                failure = exc
+                if not isinstance(exc, ModelNotFoundError):
+                    failed_providers.add(info.provider_id)
+        if failure is None:
+            raise InsufficientModelsError("No models available")
+        raise failure
 
     @contextmanager
     def usage_scope(
@@ -795,34 +836,37 @@ class ProviderManager:
     def _usage_cost(model_info: ModelInfo, usage: TokenUsage) -> Decimal:
         try:
             usage.validate()
-            # Adapters currently do not enable cache writes. Without qualified
-            # category pricing a nonzero cache receipt is not a known invoice.
-            if usage.cache_write_tokens:
-                raise ValueError("Cache writes have no qualified category pricing")
-            if usage.cache_read_tokens and (
-                model_info.cached_input_cost_per_mtok is None
-                or usage.cache_read_tokens > usage.input_tokens
+            # Without qualified category pricing a nonzero cache receipt is not a
+            # known invoice.
+            if (
+                usage.cache_write_tokens
+                and model_info.cache_write_cost_per_mtok is None
+            ) or (
+                usage.cache_read_tokens
+                and model_info.cached_input_cost_per_mtok is None
             ):
                 raise ValueError("Cache usage has no qualified category pricing")
+            full_price_tokens = (
+                usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens
+            )
+            if full_price_tokens < 0:
+                raise ValueError("Cache usage exceeds the input it is part of")
             input_rate = Decimal(str(model_info.input_cost_per_mtok))
             output_rate = Decimal(str(model_info.output_cost_per_mtok))
-            if (
-                model_info.provider_id == "google"
-                and model_info.model_id == "gemini-2.5-pro"
-                and usage.input_tokens > 200_000
-            ):
-                input_rate, output_rate = Decimal("2.50"), Decimal("15.00")
             cached_rate = Decimal(str(model_info.cached_input_cost_per_mtok or 0))
+            write_rate = Decimal(str(model_info.cache_write_cost_per_mtok or 0))
             if (
                 model_info.long_context_threshold is not None
                 and usage.input_tokens > model_info.long_context_threshold
             ):
                 input_rate *= Decimal(str(model_info.long_input_multiplier))
                 cached_rate *= Decimal(str(model_info.long_input_multiplier))
+                write_rate *= Decimal(str(model_info.long_input_multiplier))
                 output_rate *= Decimal(str(model_info.long_output_multiplier))
             exact_cost = (
-                (usage.input_tokens - usage.cache_read_tokens) * input_rate
+                full_price_tokens * input_rate
                 + usage.cache_read_tokens * cached_rate
+                + usage.cache_write_tokens * write_rate
                 + usage.output_tokens * output_rate
             ) / 1_000_000
             exact_cost += Decimal(str(usage.search_cost_usd))

@@ -43,6 +43,22 @@ def select_summarizer(provider_manager: ProviderManager) -> str:
     return min(models, key=lambda m: m.input_cost_per_mtok).model_ref
 
 
+async def _send_summary(
+    provider_manager: ProviderManager,
+    messages: list[PromptMessage],
+    model_ref: str | None,
+    max_tokens: int,
+) -> ModelResponse:
+    """Ask *model_ref*, or the cheapest model that answers, for a summary."""
+    if model_ref is None:
+        return await provider_manager.send_to_cheapest(
+            messages, max_tokens=max_tokens, temperature=0.3
+        )
+    return await provider_manager.send(
+        model_ref, messages, max_tokens=max_tokens, temperature=0.3
+    )
+
+
 def build_turn_summary_prompt(
     question: str,
     proposal: str,
@@ -110,14 +126,10 @@ async def generate_turn_summary(
     Returns:
         The :class:`ModelResponse` containing the summary.
     """
-    ref = model_ref if model_ref is not None else select_summarizer(provider_manager)
     messages = build_turn_summary_prompt(
         question, proposal, challenges, revision, decision
     )
-    response = await provider_manager.send(
-        ref, messages, max_tokens=max_tokens, temperature=0.3
-    )
-    return response
+    return await _send_summary(provider_manager, messages, model_ref, max_tokens)
 
 
 async def generate_thread_summary(
@@ -140,9 +152,5 @@ async def generate_thread_summary(
     Returns:
         The :class:`ModelResponse` containing the summary.
     """
-    ref = model_ref if model_ref is not None else select_summarizer(provider_manager)
     messages = build_thread_summary_prompt(question, decisions)
-    response = await provider_manager.send(
-        ref, messages, max_tokens=max_tokens, temperature=0.3
-    )
-    return response
+    return await _send_summary(provider_manager, messages, model_ref, max_tokens)

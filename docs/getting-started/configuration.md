@@ -128,7 +128,7 @@ duh ask --tools "question needing web search"
 duh ask --no-tools "question that should not use tools"
 duh ask --panel anthropic:claude-opus-4-6,openai:gpt-5.2 "restrict to specific models"
 duh ask --proposer openai:gpt-5.2 "use a specific proposer"
-duh ask --challengers google:gemini-3-pro-preview,perplexity:sonar-pro "specific challengers"
+duh ask --challengers google:gemini-3.1-pro-preview,perplexity:sonar-pro "specific challengers"
 ```
 
 ## Next steps

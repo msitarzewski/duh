@@ -376,6 +376,9 @@ class TestHandleDecompose:
 
         call = provider.call_log[-1]
         assert call["response_format"]["required"] == ["subtasks"]
+        # Same order as the prompt: a subtask is named before its dependencies.
+        fields = call["response_format"]["properties"]["subtasks"]["items"]
+        assert list(fields["properties"]) == ["label", "description", "dependencies"]
         assert call["response_format"]["additionalProperties"] is False
 
     async def test_invalid_dag_from_model_raises(self) -> None:

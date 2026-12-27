@@ -92,10 +92,15 @@ async def test_list_models():
     ids = {m.model_id for m in models}
     assert "gemini-3.5-flash" in ids
     assert "gemini-3.1-pro-preview" in ids
-    assert "gemini-3-pro-preview" in ids
     assert "gemini-3-flash-preview" in ids
-    assert "gemini-2.5-pro" in ids
-    assert "gemini-2.5-flash" in ids
+    assert "gemini-helium" in ids
+    assert "gemini-3.8-flash" in ids
+    assert "gemini-3.5-flash-lite" in ids
+    # Bigger prompts cost more on Gemini 3.1 Pro.
+    pro = next(m for m in models if m.model_id == "gemini-3.1-pro-preview")
+    assert pro.long_context_threshold == 200_000
+    assert pro.input_cost_per_mtok * pro.long_input_multiplier == 4.0
+    assert pro.output_cost_per_mtok * pro.long_output_multiplier == 18.0
     for m in models:
         assert m.provider_id == "google"
         assert m.capabilities & ModelCapability.TEXT
@@ -142,7 +147,7 @@ async def test_send_basic():
     prov = GoogleProvider(client=client)
     resp = await prov.send(
         [PromptMessage(role="user", content="Hi")],
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
     )
     assert resp.content == "Test answer"
     assert resp.usage.input_tokens == 100
@@ -159,7 +164,7 @@ async def test_send_with_system_prompt():
             PromptMessage(role="system", content="Be terse."),
             PromptMessage(role="user", content="Hi"),
         ],
-        "gemini-2.5-pro",
+        "gemini-3.1-pro-preview",
     )
     call_kwargs = client.aio.models.generate_content.call_args
     config = call_kwargs.kwargs["config"]
@@ -171,7 +176,7 @@ async def test_send_with_stop_sequences():
     prov = GoogleProvider(client=client)
     await prov.send(
         [PromptMessage(role="user", content="Hi")],
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
         stop_sequences=["STOP"],
     )
     call_kwargs = client.aio.models.generate_content.call_args
@@ -186,7 +191,7 @@ async def test_send_no_usage_metadata():
     prov = GoogleProvider(client=client)
     result = await prov.send(
         [PromptMessage(role="user", content="Hi")],
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
     )
     assert result.usage.input_tokens == 0
     assert result.usage.output_tokens == 0
@@ -200,7 +205,7 @@ async def test_send_empty_text():
     prov = GoogleProvider(client=client)
     result = await prov.send(
         [PromptMessage(role="user", content="Hi")],
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
     )
     assert result.content == ""
 
@@ -230,7 +235,7 @@ async def test_stream_basic():
     chunks = []
     async for c in prov.stream(
         [PromptMessage(role="user", content="Hi")],
-        "gemini-2.5-flash",
+        "gemini-3.5-flash-lite",
     ):
         chunks.append(c)
 
@@ -286,7 +291,7 @@ async def test_send_client_error_raises():
     with pytest.raises(ProviderAuthError):
         await prov.send(
             [PromptMessage(role="user", content="Hi")],
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
         )
 
 
@@ -298,7 +303,7 @@ async def test_send_server_error_raises():
     with pytest.raises(ProviderOverloadedError):
         await prov.send(
             [PromptMessage(role="user", content="Hi")],
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
         )
 
 
@@ -306,8 +311,11 @@ async def test_send_server_error_raises():
 
 
 async def test_health_check_success():
-    prov = GoogleProvider(client=_make_client())
+    client = _make_client()
+    prov = GoogleProvider(client=client)
     assert await prov.health_check() is True
+    used = client.aio.models.generate_content.call_args.kwargs["model"]
+    assert used in {m.model_id for m in await prov.list_models()}
 
 
 async def test_health_check_failure():
@@ -322,9 +330,9 @@ async def test_health_check_failure():
 
 def test_resolve_known_model():
     prov = GoogleProvider(client=_make_client())
-    info = prov._resolve_model_info("gemini-2.5-pro")
-    assert info.display_name == "Gemini 2.5 Pro"
-    assert info.input_cost_per_mtok == 1.25
+    info = prov._resolve_model_info("gemini-3.1-pro-preview")
+    assert info.display_name == "Gemini 3.1 Pro (Preview)"
+    assert info.input_cost_per_mtok == 2.00
 
 
 def test_resolve_unknown_model():
@@ -343,7 +351,9 @@ async def test_budgeted_calls_disable_retries_and_include_thinking_tokens():
     provider = GoogleProvider(client=client)
     token = budgeted_call.set(True)
     try:
-        result = await provider.send([PromptMessage("user", "Q")], "gemini-2.5-flash")
+        result = await provider.send(
+            [PromptMessage("user", "Q")], "gemini-3.5-flash-lite"
+        )
     finally:
         budgeted_call.reset(token)
     assert result.usage.output_tokens == 50
