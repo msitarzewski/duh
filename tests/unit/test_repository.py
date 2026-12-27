@@ -10,7 +10,12 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 from duh.core.errors import StorageError
-from duh.memory.repository import MemoryRepository
+from duh.memory.repository import (
+    CostSummary,
+    MemoryRepository,
+    ModelCost,
+    UsageTotals,
+)
 
 # ── Helpers ──────────────────────────────────────────────────────
 
@@ -197,6 +202,89 @@ class TestContributionCRUD:
 
 
 # ── Decision CRUD ────────────────────────────────────────────────
+
+
+class TestCostSummary:
+    async def _run(
+        self,
+        repo: MemoryRepository,
+        usage_json: str | None,
+        *replies: tuple[str, int, float],
+    ) -> None:
+        thread = await repo.create_thread("Q?")
+        thread.usage_json = usage_json
+        turn = await repo.create_turn(thread.id, 1, "COMMIT")
+        for model_ref, tokens, cost in replies:
+            await repo.add_contribution(
+                turn.id,
+                model_ref,
+                "proposer",
+                "x",
+                input_tokens=tokens,
+                output_tokens=tokens,
+                cost_usd=cost,
+            )
+
+    async def test_empty(self, db_session: AsyncSession) -> None:
+        summary = await MemoryRepository(db_session).get_cost_summary()
+        assert summary == CostSummary(UsageTotals(0, 0, 0.0, 0.0))
+
+    async def test_combines_every_kind_of_saved_run(
+        self, db_session: AsyncSession
+    ) -> None:
+        repo = MemoryRepository(db_session)
+        # Saved with a receipt but no cost per reply.
+        await self._run(
+            repo,
+            '{"input_tokens": 100, "output_tokens": 10, "cost_usd": 1.0}',
+            ("old:model", 0, 0.0),
+        )
+        # Costs per reply, plus 0.25 spent on the overview.
+        await self._run(
+            repo,
+            '{"input_tokens": 50, "output_tokens": 50, "cost_usd": 0.75,'
+            ' "uncertain_cost_usd": 0.0}',
+            ("new:cheap", 10, 0.125),
+            ("new:dear", 10, 0.375),
+        )
+        # Killed mid-run: replies only, no receipt.
+        await self._run(repo, None, ("new:cheap", 5, 0.125))
+        # Failed with an unanswered request that may still be billed.
+        await self._run(
+            repo,
+            '{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,'
+            ' "uncertain_cost_usd": 0.5}',
+        )
+        # Nothing recorded at all.
+        await self._run(repo, None, ("old:model", 0, 0.0))
+
+        summary = await repo.get_cost_summary()
+        assert summary.totals == UsageTotals(155, 65, 1.875, 0.5)
+        assert summary.by_model == (
+            ModelCost("new:dear", 0.375, 1),
+            ModelCost("new:cheap", 0.25, 2),
+        )
+        assert summary.unattributed_cost_usd == 1.25
+        assert summary.runs_without_usage == 1
+
+    @pytest.mark.parametrize(
+        "receipt",
+        [
+            "not json",
+            "[]",
+            '{"cost_usd": "x"}',
+            '{"cost_usd": NaN}',
+            '{"cost_usd": -1}',
+            '{"cost_usd": 1, "input_tokens": Infinity}',
+        ],
+    )
+    async def test_unreadable_receipt_falls_back_to_replies(
+        self, db_session: AsyncSession, receipt: str
+    ) -> None:
+        repo = MemoryRepository(db_session)
+        await self._run(repo, receipt, ("a:model", 7, 0.5))
+        summary = await repo.get_cost_summary()
+        assert summary.totals == UsageTotals(7, 7, 0.5, 0.0)
 
 
 class TestDecisionCRUD:

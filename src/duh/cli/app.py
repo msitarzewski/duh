@@ -821,6 +821,7 @@ async def _ask_voting_async(
             repo = MemoryRepository(session)
             thread = await repo.create_thread(question)
             thread.status = "complete"
+            thread.usage_json = json_mod.dumps(pm.usage_snapshot.to_wire())
             for vote in result.votes:
                 await repo.save_vote(thread.id, vote.model_ref, vote.content)
             # Save aggregated decision
@@ -902,8 +903,6 @@ async def _ask_decompose_async(
     each phase.  Single-subtask optimization: if only one subtask
     is produced, runs normal consensus instead of synthesis.
     """
-    import json as json_mod
-
     from duh.cli.display import ConsensusDisplay
     from duh.consensus.decompose import handle_decompose
     from duh.consensus.machine import (
@@ -913,6 +912,8 @@ async def _ask_decompose_async(
     )
     from duh.consensus.scheduler import schedule_subtasks
     from duh.consensus.synthesis import synthesize
+    from duh.memory.persist import IncrementalPersister
+    from duh.memory.repository import MemoryRepository
 
     pm = (
         provider_manager
@@ -948,64 +949,65 @@ async def _ask_decompose_async(
 
         # Persist subtasks to DB
         factory, engine = await _create_db(config)
-        async with factory() as session:
-            from duh.memory.repository import MemoryRepository
+        persister = IncrementalPersister(factory, question)
+        thread_id = await persister.start()
+        try:
+            async with factory() as session:
+                repo = MemoryRepository(session)
+                for i, spec in enumerate(subtask_specs):
+                    await repo.save_subtask(
+                        parent_thread_id=thread_id,
+                        label=spec.label,
+                        description=spec.description,
+                        dependencies=json_mod.dumps(spec.dependencies),
+                        sequence_order=i,
+                    )
+                await session.commit()
 
-            repo = MemoryRepository(session)
-            thread = await repo.create_thread(question)
-
-            for i, spec in enumerate(subtask_specs):
-                await repo.save_subtask(
-                    parent_thread_id=thread.id,
-                    label=spec.label,
-                    description=spec.description,
-                    dependencies=json_mod.dumps(spec.dependencies),
-                    sequence_order=i,
+            if len(subtask_specs) == 1:
+                # Single-subtask optimization: skip synthesis
+                (
+                    decision,
+                    confidence,
+                    rigor,
+                    dissent,
+                    cost,
+                    overview,
+                    citations,
+                    _followups,
+                ) = await _run_consensus(question, config, pm, display=display)
+                display.show_final_decision(
+                    decision, confidence, rigor, cost, dissent, overview=overview
                 )
-            await session.commit()
+                display.show_citations(citations)
+            else:
+                # Schedule subtasks
+                subtask_results = await schedule_subtasks(
+                    subtask_specs, question, config, pm, display=display
+                )
 
-        # Single-subtask optimization: skip synthesis
-        if len(subtask_specs) == 1:
-            result = await _run_consensus(question, config, pm, display=display)
-            (
-                decision,
-                confidence,
-                rigor,
-                dissent,
-                cost,
-                overview,
-                citations,
-                _followups,
-            ) = result
-            display.show_final_decision(
-                decision, confidence, rigor, cost, dissent, overview=overview
-            )
-            display.show_citations(citations)
+                for sr in subtask_results:
+                    display.show_subtask_progress(sr)
+
+                # Synthesize
+                with display.phase_status("SYNTHESIS", "merging"):
+                    synthesis_result = await synthesize(question, subtask_results, pm)
+
+                display.show_synthesis(synthesis_result)
+                display.show_final_decision(
+                    synthesis_result.content,
+                    synthesis_result.confidence,
+                    synthesis_result.rigor,
+                    pm.total_cost,
+                    None,
+                )
+        except BaseException:
+            await persister.mark_failed(pm.usage_snapshot.to_wire())
+            raise
+        else:
+            await persister.finalize(usage=pm.usage_snapshot.to_wire())
+        finally:
             await engine.dispose()
-            return
-
-        # Schedule subtasks
-        subtask_results = await schedule_subtasks(
-            subtask_specs, question, config, pm, display=display
-        )
-
-        for sr in subtask_results:
-            display.show_subtask_progress(sr)
-
-        # Synthesize
-        with display.phase_status("SYNTHESIS", "merging"):
-            synthesis_result = await synthesize(question, subtask_results, pm)
-
-        display.show_synthesis(synthesis_result)
-        display.show_final_decision(
-            synthesis_result.content,
-            synthesis_result.confidence,
-            synthesis_result.rigor,
-            pm.total_cost,
-            None,
-        )
-
-        await engine.dispose()
 
 
 # ── recall ───────────────────────────────────────────────────────
@@ -1481,10 +1483,12 @@ def _format_thread_markdown(
         include_dissent: Whether to include the dissent section.
         overview: Optional executive overview to include before Decision.
     """
+    from duh.memory.repository import thread_usage
+
     lines: list[str] = []
     created = thread.created_at.strftime("%Y-%m-%d")
 
-    total_cost = sum(c.cost_usd for turn in thread.turns for c in turn.contributions)
+    total_cost = thread_usage(thread).cost_usd
 
     # Find the final decision
     final_decision = None
@@ -1591,13 +1595,12 @@ def _format_thread_pdf(
 
     from fpdf import FPDF  # type: ignore[import-untyped]
 
-    total_cost = sum(c.cost_usd for turn in thread.turns for c in turn.contributions)
-    total_input = sum(
-        c.input_tokens for turn in thread.turns for c in turn.contributions
-    )
-    total_output = sum(
-        c.output_tokens for turn in thread.turns for c in turn.contributions
-    )
+    from duh.memory.repository import thread_usage
+
+    usage = thread_usage(thread)
+    total_cost = usage.cost_usd
+    total_input = usage.input_tokens
+    total_output = usage.output_tokens
     created = thread.created_at.strftime("%Y-%m-%d")
     exported = datetime.now(tz=UTC).strftime("%Y-%m-%d")
     model_refs = sorted(
@@ -2323,48 +2326,41 @@ def cost(ctx: click.Context) -> None:
 
 async def _cost_async(config: DuhConfig) -> None:
     """Async implementation for the cost command."""
-    from sqlalchemy import func, select
-
-    from duh.memory.models import Contribution
+    from duh.memory.repository import MemoryRepository
 
     factory, engine = await _create_db(config)
     async with factory() as session:
-        # Total cost
-        stmt = select(func.sum(Contribution.cost_usd))
-        result = await session.execute(stmt)
-        total = result.scalar() or 0.0
-
-        # Total tokens
-        stmt_in = select(func.sum(Contribution.input_tokens))
-        stmt_out = select(func.sum(Contribution.output_tokens))
-        result_in = await session.execute(stmt_in)
-        result_out = await session.execute(stmt_out)
-        total_input = result_in.scalar() or 0
-        total_output = result_out.scalar() or 0
-
-        # Cost by model
-        stmt_by_model = (
-            select(
-                Contribution.model_ref,
-                func.sum(Contribution.cost_usd),
-                func.count(Contribution.id),
-            )
-            .group_by(Contribution.model_ref)
-            .order_by(func.sum(Contribution.cost_usd).desc())
-        )
-        result_by_model = await session.execute(stmt_by_model)
-        by_model = result_by_model.all()
-
+        summary = await MemoryRepository(session).get_cost_summary()
     await engine.dispose()
 
-    click.echo(f"Total cost: ${total:.4f}")
-    click.echo(f"Total tokens: {total_input:,} input + {total_output:,} output")
+    totals = summary.totals
+    click.echo(f"Total cost: ${totals.cost_usd:.4f}")
+    click.echo(
+        f"Total tokens: {totals.input_tokens:,} input + {totals.output_tokens:,} output"
+    )
 
-    if by_model:
+    # Ignore float residue too small to show at four decimals.
+    unattributed = round(summary.unattributed_cost_usd, 4)
+    if summary.by_model or unattributed:
         click.echo()
         click.echo("By model:")
-        for model_ref, model_cost, call_count in by_model:
-            click.echo(f"  {model_ref}: ${model_cost:.4f} ({call_count} calls)")
+        for model in summary.by_model:
+            click.echo(
+                f"  {model.model_ref}: ${model.cost_usd:.4f} ({model.calls} calls)"
+            )
+        if unattributed:
+            click.echo(f"  Not broken down: ${unattributed:.4f}")
+
+    uncertain = round(totals.uncertain_cost_usd or 0.0, 4)
+    if uncertain or summary.runs_without_usage:
+        click.echo()
+    if uncertain:
+        click.echo(
+            f"Unconfirmed: up to ${uncertain:.4f} more, from requests that ended "
+            "without a usage report"
+        )
+    if summary.runs_without_usage:
+        click.echo(f"Runs with no recorded cost: {summary.runs_without_usage}")
 
 
 # ── calibration ──────────────────────────────────────────────────

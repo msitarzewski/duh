@@ -2,8 +2,9 @@
 
 Writes a consensus thread to the database progressively — the thread is
 created up front (status ``active``), each round is committed as soon as it
-finishes, and the thread is finalized (status ``complete``) at the end. A
-crash mid-run therefore leaves a real, partial thread instead of nothing.
+finishes, and the thread is finalized (status ``complete``) at the end. A run
+that raises or is cancelled ends as ``failed`` and keeps the rounds it saved.
+Only a process killed outright leaves its thread ``active``.
 
 The per-round write logic lives in :meth:`IncrementalPersister.persist_round`
 so every caller (CLI loop, WebSocket loop, and the batch
@@ -16,17 +17,22 @@ import inspect
 import json
 import logging
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from duh.memory.repository import MemoryRepository
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from duh.config.schema import DuhConfig
-    from duh.consensus.engine import ConsensusResult, EngineOptions, EventSink
+    from duh.consensus.engine import (
+        ConsensusResult,
+        ContributionUsage,
+        EngineOptions,
+        EventSink,
+    )
     from duh.consensus.machine import RoundResult
     from duh.providers.manager import ProviderManager
     from duh.tools.registry import ToolRegistry
@@ -65,16 +71,11 @@ async def run_persisted_consensus(
         except Exception:
             logger.exception("Failed to create consensus thread")
             persister = None
-        else:
-            if on_thread_created is not None:
-                created = on_thread_created(thread_id)
-                if inspect.isawaitable(created):
-                    await created
 
     async def consume(event: ConsensusEvent) -> None:
         if isinstance(event, RoundCommitted) and persister is not None:
             try:
-                await persister.persist_round(event.round)
+                await persister.persist_round(event.round, event.usage)
             except Exception:
                 logger.exception("Failed to persist consensus round")
         if isinstance(event, Completed) and persister is not None:
@@ -92,6 +93,10 @@ async def run_persisted_consensus(
 
     with pm.usage_scope() as ledger:
         try:
+            if persister is not None and on_thread_created is not None:
+                created = on_thread_created(opts.thread_id)
+                if inspect.isawaitable(created):
+                    await created
             return await run_consensus(
                 question,
                 config,
@@ -102,10 +107,7 @@ async def run_persisted_consensus(
             )
         except BaseException:
             if persister is not None:
-                try:
-                    await persister.record_usage(ledger.snapshot().to_wire())
-                except Exception:
-                    logger.exception("Failed to preserve interrupted consensus usage")
+                await persister.mark_failed(ledger.snapshot().to_wire())
             raise
 
 
@@ -142,36 +144,47 @@ class IncrementalPersister:
             self.thread_id = str(thread.id)
             return self.thread_id
 
-    async def persist_round(self, rr: RoundResult) -> None:
-        """Write a single finished round (turn + contributions + decision)."""
+    async def persist_round(
+        self, rr: RoundResult, usage: Iterable[ContributionUsage] = ()
+    ) -> None:
+        """Write a single finished round (turn + contributions + decision).
+
+        *usage* holds what each reply cost. Challenges finish in any order, so
+        they are matched by their position in the challenger list.
+        """
         if self.thread_id is None:
             msg = "persist_round called before start()"
             raise RuntimeError(msg)
         async with self._db_factory() as session:
             repo = MemoryRepository(session)
             turn = await repo.create_turn(self.thread_id, rr.round_number, "COMMIT")
-            await repo.add_contribution(
-                turn.id,
-                rr.proposal_model,
-                "proposer",
-                rr.proposal,
-                citations_json=_citations_json(rr.proposal_citations),
-            )
-            for ch in rr.challenges:
+            measured = {(u.role, u.occurrence): u for u in usage}
+
+            async def add(
+                role: Literal["proposer", "challenger", "reviser"],
+                model_ref: str,
+                content: str,
+                citations: object,
+                occurrence: int = 0,
+            ) -> None:
+                spent = measured.get((role, occurrence))
                 await repo.add_contribution(
                     turn.id,
-                    ch.model_ref,
-                    "challenger",
-                    ch.content,
-                    citations_json=_citations_json(ch.citations),
+                    model_ref,
+                    role,
+                    content,
+                    input_tokens=spent.input_tokens if spent else 0,
+                    output_tokens=spent.output_tokens if spent else 0,
+                    cost_usd=spent.cost_usd if spent else 0.0,
+                    citations_json=_citations_json(citations),
                 )
-            await repo.add_contribution(
-                turn.id,
-                rr.proposal_model,
-                "reviser",
-                rr.revision,
-                citations_json=_citations_json(rr.revision_citations),
-            )
+
+            await add("proposer", rr.proposal_model, rr.proposal, rr.proposal_citations)
+            for ch in rr.challenges:
+                await add(
+                    "challenger", ch.model_ref, ch.content, ch.citations, ch.occurrence
+                )
+            await add("reviser", rr.proposal_model, rr.revision, rr.revision_citations)
             taxonomy = rr.taxonomy or {}
             await repo.save_decision(
                 turn.id,
@@ -186,15 +199,28 @@ class IncrementalPersister:
             )
             await session.commit()
 
-    async def record_usage(self, usage: dict[str, int | float | bool]) -> None:
-        """Preserve an interrupted run receipt without marking it complete."""
+    async def mark_failed(self, usage: dict[str, int | float | bool]) -> None:
+        """Mark an interrupted run failed, keeping what it had cost so far.
+
+        A finished run stays ``complete``: its answer is saved, so an error
+        while delivering that answer doesn't make the run a failure. Storage
+        errors are logged, because the caller is already raising the real one.
+        """
         if self.thread_id is None:
-            raise RuntimeError("record_usage called before start()")
-        async with self._db_factory() as session:
-            thread = await MemoryRepository(session).get_thread(self.thread_id)
-            if thread is not None:
+            msg = "mark_failed called before start()"
+            raise RuntimeError(msg)
+        try:
+            async with self._db_factory() as session:
+                thread = await MemoryRepository(session).get_thread(self.thread_id)
+                if thread is None:
+                    logger.warning("mark_failed: thread %s vanished", self.thread_id)
+                    return
+                if thread.status == "active":
+                    thread.status = "failed"
                 thread.usage_json = json.dumps(usage)
                 await session.commit()
+        except Exception:
+            logger.exception("Failed to record interrupted consensus run")
 
     async def finalize(
         self,

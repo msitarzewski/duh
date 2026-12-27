@@ -384,3 +384,28 @@ class TestVotingIntegration:
 
         assert result.exit_code == 0
         asyncio.run(engine.dispose())
+
+
+async def test_voting_run_records_its_cost(tmp_path: Any) -> None:
+    from duh.cli import app
+    from duh.config.schema import DuhConfig
+    from duh.memory.repository import MemoryRepository
+    from duh.providers.manager import ProviderManager
+    from tests.fixtures.providers import MockProvider
+
+    manager = ProviderManager()
+    await manager.register(
+        MockProvider(responses={"a": "Yes", "b": "Yes"}, input_cost=1.0)
+    )
+    config = DuhConfig(
+        database={"url": f"sqlite+aiosqlite:///{tmp_path / 'duh.db'}"},  # type: ignore[arg-type]
+    )
+    await app._ask_voting_async("Q?", config, provider_manager=manager)
+
+    factory, engine = await app._create_db(config)
+    async with factory() as session:
+        summary = await MemoryRepository(session).get_cost_summary()
+    await engine.dispose()
+    assert summary.totals.cost_usd == pytest.approx(manager.aggregate_usage.cost_usd)
+    assert summary.totals.cost_usd > 0
+    assert summary.runs_without_usage == 0

@@ -563,6 +563,52 @@ class TestDbCommands:
         assert "By model:" in result.output
         assert "anthropic:opus: $0.0500" in result.output
         assert "openai:gpt-5: $0.0300" in result.output
+        # Lines about gaps in the total only show when there are gaps.
+        assert "Not broken down" not in result.output
+        assert "Unconfirmed" not in result.output
+        assert "no recorded cost" not in result.output
+        asyncio.run(engine.dispose())
+
+    def test_cost_explains_what_the_total_leaves_out(self, runner: CliRunner) -> None:
+        factory, engine = _make_db()
+
+        async def _seed() -> None:
+            from duh.memory.repository import MemoryRepository
+
+            async with factory() as session:
+                repo = MemoryRepository(session)
+                saved = await repo.create_thread("Saved before costs per reply")
+                saved.usage_json = (
+                    '{"input_tokens": 1000, "output_tokens": 500, "cost_usd": 1.25,'
+                    ' "uncertain_cost_usd": 0.5}'
+                )
+                await repo.create_thread("Nothing recorded")
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        with (
+            patch("duh.cli.app.load_config", return_value=_mem_config()),
+            patch(
+                "duh.cli.app._create_db",
+                new_callable=AsyncMock,
+                return_value=(factory, engine),
+            ),
+        ):
+            result = runner.invoke(cli, ["cost"])
+
+        assert result.exit_code == 0
+        assert result.output == (
+            "Total cost: $1.2500\n"
+            "Total tokens: 1,000 input + 500 output\n"
+            "\n"
+            "By model:\n"
+            "  Not broken down: $1.2500\n"
+            "\n"
+            "Unconfirmed: up to $0.5000 more, from requests that ended without a "
+            "usage report\n"
+            "Runs with no recorded cost: 1\n"
+        )
         asyncio.run(engine.dispose())
 
 

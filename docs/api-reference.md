@@ -278,13 +278,13 @@ curl http://localhost:8484/api/models
 
 ### GET /api/cost
 
-Show cumulative cost from all stored contributions.
+Show what every saved run has cost, including failed runs.
 
 **Response (200):**
 
 ```json
 {
-  "total_cost": 0.0342,
+  "total_cost": 0.0402,
   "total_input_tokens": 2450,
   "total_output_tokens": 1890,
   "by_model": [
@@ -298,9 +298,19 @@ Show cumulative cost from all stored contributions.
       "cost": 0.0062,
       "calls": 1
     }
-  ]
+  ],
+  "unattributed_cost": 0.006,
+  "uncertain_cost": 0.0,
+  "runs_without_usage": 0
 }
 ```
+
+| Field | Description |
+|-------|-------------|
+| `by_model` | Cost and number of saved replies per model. Replies saved without usage are left out |
+| `unattributed_cost` | Part of `total_cost` that can't be tied to one saved reply, such as overviews and runs saved before duh recorded a cost per reply |
+| `uncertain_cost` | The most that requests which ended without a usage report could add. Not included in `total_cost` |
+| `runs_without_usage` | Saved runs that recorded no usage. What they cost is unknown |
 
 **Example:**
 

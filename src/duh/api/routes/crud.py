@@ -155,44 +155,33 @@ class CostResponse(BaseModel):
     total_input_tokens: int
     total_output_tokens: int
     by_model: list[CostByModel] = Field(default_factory=list)
+    # Part of total_cost that can't be tied to one saved model reply.
+    unattributed_cost: float = 0.0
+    # Extra spend, at most, from requests that ended without a usage report.
+    uncertain_cost: float = 0.0
+    runs_without_usage: int = 0
 
 
 @router.get("/cost", response_model=CostResponse)
 async def cost(request: Request) -> CostResponse:
-    """Show cost summary from stored contributions."""
-    from sqlalchemy import func, select
-
-    from duh.memory.models import Contribution
+    """Show what every saved run cost."""
+    from duh.memory.repository import MemoryRepository
 
     db_factory = request.app.state.db_factory
     async with db_factory() as session:
-        total_stmt = select(func.sum(Contribution.cost_usd))
-        total = (await session.execute(total_stmt)).scalar() or 0.0
-
-        in_stmt = select(func.sum(Contribution.input_tokens))
-        total_in = (await session.execute(in_stmt)).scalar() or 0
-
-        out_stmt = select(func.sum(Contribution.output_tokens))
-        total_out = (await session.execute(out_stmt)).scalar() or 0
-
-        by_model_stmt = (
-            select(
-                Contribution.model_ref,
-                func.sum(Contribution.cost_usd),
-                func.count(Contribution.id),
-            )
-            .group_by(Contribution.model_ref)
-            .order_by(func.sum(Contribution.cost_usd).desc())
-        )
-        by_model = (await session.execute(by_model_stmt)).all()
+        summary = await MemoryRepository(session).get_cost_summary()
 
     return CostResponse(
-        total_cost=total,
-        total_input_tokens=total_in,
-        total_output_tokens=total_out,
+        total_cost=summary.totals.cost_usd,
+        total_input_tokens=summary.totals.input_tokens,
+        total_output_tokens=summary.totals.output_tokens,
         by_model=[
-            CostByModel(model_ref=ref, cost=c, calls=n) for ref, c, n in by_model
+            CostByModel(model_ref=m.model_ref, cost=m.cost_usd, calls=m.calls)
+            for m in summary.by_model
         ],
+        unattributed_cost=summary.unattributed_cost_usd,
+        uncertain_cost=summary.totals.uncertain_cost_usd or 0.0,
+        runs_without_usage=summary.runs_without_usage,
     )
 
 

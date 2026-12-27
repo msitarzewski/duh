@@ -664,3 +664,52 @@ class TestExportErrors:
         result = runner.invoke(cli, ["export", "abc12345", "--format", "csv"])
         assert result.exit_code != 0
         assert "Invalid value" in result.output
+
+
+@pytest.mark.parametrize("renderer", ["markdown", "pdf"])
+def test_export_shows_the_whole_run_cost(renderer: str, monkeypatch: Any) -> None:
+    """Exports use the run's receipt, so they agree with `duh cost`."""
+    from datetime import UTC, datetime
+
+    from duh.cli import app
+    from duh.memory.models import Contribution, Thread, Turn
+
+    thread = Thread(
+        id="t" * 36,
+        question="Q?",
+        status="complete",
+        created_at=datetime.now(UTC),
+        usage_json='{"input_tokens": 1000, "output_tokens": 10, "cost_usd": 1.25}',
+        turns=[
+            Turn(
+                round_number=1,
+                state="COMMIT",
+                contributions=[
+                    Contribution(
+                        model_ref="mock:a",
+                        role="proposer",
+                        content="A",
+                        input_tokens=0,
+                        output_tokens=0,
+                        cost_usd=0.0,
+                    )
+                ],
+            )
+        ],
+    )
+    if renderer == "markdown":
+        assert "Cost: $1.2500" in app._format_thread_markdown(thread, [])
+        return
+
+    from fpdf import FPDF
+
+    written: list[str] = []
+    original = FPDF.cell
+
+    def cell(self: Any, *args: Any, **kwargs: Any) -> Any:
+        written.extend(str(a) for a in args)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(FPDF, "cell", cell)
+    app._format_thread_pdf(thread, [])
+    assert any("Cost $1.2500" in text for text in written)

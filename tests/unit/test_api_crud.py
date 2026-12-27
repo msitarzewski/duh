@@ -377,6 +377,30 @@ class TestCost:
         assert data["total_output_tokens"] == 0
         assert data["by_model"] == []
 
+    async def test_reports_cost_without_a_model_breakdown(self) -> None:
+        app = await _make_app()
+        thread_id, _ = await _seed_thread_with_decision(app)
+        async with app.state.db_factory() as session:
+            repo = MemoryRepository(session)
+            thread = await repo.get_thread(thread_id)
+            thread.usage_json = (
+                '{"input_tokens": 10, "output_tokens": 5, "cost_usd": 1.25,'
+                ' "uncertain_cost_usd": 0.5}'
+            )
+            await repo.create_thread("Nothing recorded")
+            await session.commit()
+
+        client = TestClient(app, raise_server_exceptions=False)
+        assert client.get("/api/cost").json() == {
+            "total_cost": 1.25,
+            "total_input_tokens": 10,
+            "total_output_tokens": 5,
+            "by_model": [],
+            "unattributed_cost": 1.25,
+            "uncertain_cost": 0.5,
+            "runs_without_usage": 1,
+        }
+
     async def test_by_model_ordering(self) -> None:
         """Models should be ordered by cost descending."""
         app = await _make_app()

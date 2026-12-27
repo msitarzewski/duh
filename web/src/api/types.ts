@@ -204,6 +204,9 @@ export interface CostResponse {
   total_input_tokens: number
   total_output_tokens: number
   by_model: CostByModel[]
+  unattributed_cost: number
+  uncertain_cost: number
+  runs_without_usage: number
 }
 
 export interface HealthResponse {

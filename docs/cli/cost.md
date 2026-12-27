@@ -1,6 +1,6 @@
 # duh cost
 
-Show cumulative cost from stored contributions.
+Show what your saved runs have cost.
 
 ## Synopsis
 
@@ -10,9 +10,11 @@ duh cost
 
 ## Description
 
-Displays total spending across all stored consensus sessions. Reads from the database, so it reflects all historical usage -- not just the current session.
+Displays total spending across every saved run, including failed ones. Reads from the database, so it reflects all historical usage -- not just the current session.
 
 Shows total cost, total tokens (input + output), and a per-model breakdown sorted by cost (highest first).
+
+Only runs saved to the database are counted. `duh batch`, `duh ask --protocol auto` when it picks consensus, the MCP server, and REST requests that use the voting or decompose protocol don't save their runs, so their cost isn't included.
 
 ## Options
 
@@ -34,13 +36,20 @@ By model:
   anthropic:claude-opus-4-6: $0.8200 (15 calls)
   openai:gpt-5.2: $0.3145 (12 calls)
   openai:gpt-5-mini: $0.1000 (8 calls)
+  Not broken down: $0.3000
+
+Unconfirmed: up to $0.0500 more, from requests that ended without a usage report
+Runs with no recorded cost: 4
 ```
 
-- **Total cost** -- Sum of all contribution costs in USD
+- **Total cost** -- What all saved runs cost in USD
 - **Total tokens** -- Aggregate input and output token counts
-- **By model** -- Per-model breakdown showing cost and number of API calls, sorted by cost descending
+- **By model** -- Cost and number of saved replies per model, sorted by cost descending
+- **Not broken down** -- The part of the total that can't be tied to one saved reply: overviews, follow-up suggestions, failed rounds, voting and decomposed runs, and runs saved before duh recorded a cost per reply
+- **Unconfirmed** -- The most that failed or interrupted requests could add. The provider may have billed them, but never reported their usage. Not included in the total
+- **Runs with no recorded cost** -- Saved runs that recorded no usage, such as older ones. What they cost is unknown, so the total leaves them out
 
-If no contributions exist (fresh database), shows `$0.0000` totals.
+The last three lines only appear when they apply. A fresh database shows `$0.0000` totals.
 
 ## Related commands
 
