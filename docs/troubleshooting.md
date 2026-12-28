@@ -22,7 +22,7 @@ Common issues and their solutions.
     export OPENAI_API_KEY=sk-...
     ```
 
-3. Make sure it persists by adding to your shell profile (`~/.bashrc`, `~/.zshrc`).
+3. Make sure it persists by adding it to your shell profile (`~/.bashrc`, `~/.zshrc`) or to `~/.config/duh/.env`. Apps that start duh for you often don't read your shell profile, so use the `.env` file for those.
 
 4. Verify with `duh models` -- you should see models listed under each provider.
 

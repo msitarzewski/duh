@@ -6,10 +6,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
+import dotenv.main
 import pytest
 from pydantic import ValidationError
 
+from duh.config import loader
 from duh.config.loader import _deep_merge, load_config
 from duh.config.schema import (
     ConsensusConfig,
@@ -364,6 +367,71 @@ class TestCloudflareEnv:
 
         cfg = load_config()
         assert "cloudflare" not in cfg.providers
+
+
+class TestUserEnvFile:
+    @pytest.fixture
+    def env_files(self, tmp_path, monkeypatch):
+        """Real .env loading, with the checkout's file swapped for a temporary one.
+
+        The bare load_dotenv() call would find a developer's own .env.
+        """
+        checkout = tmp_path / "checkout.env"
+        user = tmp_path / "xdg" / "duh" / ".env"
+        user.parent.mkdir(parents=True)
+        (tmp_path / "cwd").mkdir()
+        monkeypatch.chdir(tmp_path / "cwd")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        monkeypatch.delenv("PYTHON_DOTENV_DISABLED")
+        monkeypatch.setattr(
+            loader,
+            "load_dotenv",
+            lambda path=checkout: dotenv.main.load_dotenv(path),
+        )
+        with patch.dict(os.environ):
+            yield checkout, user
+
+    def test_user_env_file_supplies_keys(self, env_files):
+        _, user = env_files
+        user.write_text(
+            "OPENAI_API_KEY=user-key\n"
+            "BRAVE_API_KEY=user-brave\n"
+            "CLOUDFLARE_ACCOUNT_ID=acct\n"
+            "CLOUDFLARE_WORKERS_AI_TOKEN=user-token\n"
+        )
+        cfg = load_config()
+        assert cfg.providers["openai"].api_key == "user-key"
+        assert cfg.providers["cloudflare"].api_key == "user-token"
+        assert cfg.tools.web_search.brave_api_key == "user-brave"
+
+    def test_environment_then_checkout_win_over_user_file(self, env_files, monkeypatch):
+        checkout, user = env_files
+        monkeypatch.setenv("OPENAI_API_KEY", "shell-key")
+        checkout.write_text(
+            "OPENAI_API_KEY=checkout-key\nANTHROPIC_API_KEY=checkout-key\n"
+        )
+        user.write_text(
+            "OPENAI_API_KEY=user-key\n"
+            "ANTHROPIC_API_KEY=user-key\n"
+            "GOOGLE_API_KEY=user-key\n"
+        )
+        cfg = load_config()
+        assert cfg.providers["openai"].api_key == "shell-key"
+        assert cfg.providers["anthropic"].api_key == "checkout-key"
+        assert cfg.providers["google"].api_key == "user-key"
+
+    def test_missing_user_file_is_fine(self, env_files):
+        assert load_config().providers["openai"].api_key is None
+
+    def test_env_file_in_working_directory_is_not_read(self, env_files):
+        Path(".env").write_text("OPENAI_API_KEY=untrusted-folder-key\n")
+        assert load_config().providers["openai"].api_key is None
+
+    def test_loading_can_be_disabled(self, env_files, monkeypatch):
+        _, user = env_files
+        user.write_text("OPENAI_API_KEY=user-key\n")
+        monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+        assert load_config().providers["openai"].api_key is None
 
 
 class TestBraveEnv:
