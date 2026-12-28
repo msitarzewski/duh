@@ -697,6 +697,28 @@ async def test_placeholder_after_research_gets_one_tool_free_completion() -> Non
     assert result.usage.output_tokens == 15
 
 
+async def test_echoed_tool_request_text_is_not_an_answer() -> None:
+    """A model can repeat the sentence duh wrote for its earlier tool turn."""
+    provider = _ToolMockProvider(
+        [
+            _tool_response("echo", {"text": "evidence"}),
+            _text_response("I requested supporting evidence from the research tools."),
+            _text_response("Completed sourced answer"),
+        ]
+    )
+    registry = ToolRegistry()
+    registry.register(_EchoTool())
+    result = await tool_augmented_send(
+        provider, "m1", [PromptMessage(role="user", content="Research")], registry
+    )
+    history = provider.call_log[1]["messages"]
+    assert history[1].content == (
+        "I requested supporting evidence from the research tools."
+    )
+    assert result.content == "Completed sourced answer"
+    assert provider.call_log[-1]["tools"] is None
+
+
 async def test_repeated_placeholder_fails_after_single_completion() -> None:
     provider = _ToolMockProvider(
         [

@@ -20,7 +20,7 @@ from duh.consensus.machine import (
     ConsensusStateMachine,
 )
 from duh.core.errors import ConsensusError, InsufficientModelsError
-from duh.providers.base import ModelCapability, ModelInfo
+from duh.providers.base import ModelCapability, ModelInfo, PromptMessage
 
 if TYPE_CHECKING:
     from tests.fixtures.providers import MockProvider
@@ -378,6 +378,50 @@ class TestHandleChallenge:
         # CONSENSUS_AGREEMENT challengers say "No significant flaws" and
         # "The proposal is sound" — both should be flagged
         assert any(c.sycophantic for c in ctx.challenges)
+
+    async def test_reviewer_without_an_answer_is_dropped(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from duh.providers.manager import ProviderManager
+        from tests.fixtures.providers import MockProvider
+
+        pm = ProviderManager()
+        await pm.register(MockProvider(provider_id="p", responses={"a": "A", "b": "B"}))
+        good = await pm.send("p:b", [PromptMessage(role="user", content="q")])
+        failed: list[str] = []
+
+        async def on_error(model: str) -> None:
+            failed.append(model)
+
+        ctx = _challenge_ctx()
+        with patch(
+            "duh.consensus.handlers._call_challenger",
+            AsyncMock(
+                side_effect=[
+                    ConsensusError("The model did not provide a final answer"),
+                    ("p:b", "alternative", good),
+                ]
+            ),
+        ):
+            await handle_challenge(ctx, pm, ["p:a", "p:b"], on_error=on_error)
+
+        assert failed == ["p:a"]
+        assert [c.model_ref for c in ctx.challenges] == ["p:b"]
+
+    async def test_spent_budget_still_stops_the_run(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from duh.core.errors import CostLimitExceededError
+        from duh.providers.manager import ProviderManager
+
+        with (
+            patch(
+                "duh.consensus.handlers._call_challenger",
+                AsyncMock(side_effect=CostLimitExceededError(1.0, 1.0)),
+            ),
+            pytest.raises(CostLimitExceededError),
+        ):
+            await handle_challenge(_challenge_ctx(), ProviderManager(), ["p:a"])
 
     async def test_verdicts_parsed_onto_challenges(self) -> None:
         from duh.providers.manager import ProviderManager

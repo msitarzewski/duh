@@ -20,6 +20,16 @@ if TYPE_CHECKING:
     from duh.tools.registry import ToolRegistry
 
 
+# Stands in for the text of a turn that was only a tool request, for providers
+# that take plain-text history. A model can repeat it back, so it never counts
+# as an answer.
+_TOOL_REQUEST_TEXT = "I requested supporting evidence from the research tools."
+
+
+def _is_answer(content: str) -> bool:
+    return content.strip() not in {"", "(tool calls made)", _TOOL_REQUEST_TEXT}
+
+
 async def tool_augmented_send(
     provider: ModelProvider,
     model_id: str,
@@ -427,10 +437,7 @@ async def tool_augmented_send(
                     ]
                 )
                 continue
-            if (
-                not response.content.strip()
-                or response.content.strip() == "(tool calls made)"
-            ):
+            if not _is_answer(response.content):
                 if all_tool_calls:
                     break  # One budget-admitted completion with tools disabled below.
                 raise ConsensusError(
@@ -491,8 +498,7 @@ async def tool_augmented_send(
             current_messages.append(
                 PromptMessage(
                     role="assistant",
-                    content=response.content
-                    or "I requested supporting evidence from the research tools.",
+                    content=response.content or _TOOL_REQUEST_TEXT,
                 )
             )
             current_messages.append(
@@ -559,11 +565,7 @@ async def tool_augmented_send(
             tools=None,
             web_search=False,
         )
-    if (
-        final.tool_calls
-        or not final.content.strip()
-        or final.content.strip() == "(tool calls made)"
-    ):
+    if final.tool_calls or not _is_answer(final.content):
         raise ConsensusError(
             "The model did not provide a final answer after its tool limit"
         )

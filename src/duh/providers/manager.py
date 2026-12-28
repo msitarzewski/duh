@@ -484,8 +484,11 @@ class ProviderManager:
             "tools": tools,
             "response_format": response_format,
         }
-        return len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + (
-            32 * len(messages) + 256
+        signatures = sum(len(t.signature or "") for m in messages for t in m.tool_calls)
+        return (
+            len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            + signatures
+            + (32 * len(messages) + 256)
         )
 
     async def send(

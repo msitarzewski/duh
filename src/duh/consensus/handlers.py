@@ -18,8 +18,10 @@ from duh.consensus.machine import ChallengeResult, ConsensusState
 from duh.core.errors import (
     ConfigError,
     ConsensusError,
+    CostLimitExceededError,
     InsufficientModelsError,
     ProviderError,
+    TokenLimitExceededError,
 )
 from duh.providers.base import Citation, PromptMessage
 
@@ -643,7 +645,7 @@ async def handle_challenge(
 
     async def call(
         index: int, ref: str
-    ) -> tuple[int, tuple[str, str, ModelResponse] | ProviderError]:
+    ) -> tuple[int, tuple[str, str, ModelResponse] | Exception]:
         try:
             allocation = (
                 provider_manager.usage_scope(child=True, budget=review_cap)
@@ -662,7 +664,9 @@ async def handle_challenge(
                     web_search=web_search,
                 )
             return index, result
-        except ProviderError as exc:
+        except (CostLimitExceededError, TokenLimitExceededError):
+            raise  # A spent run budget stops the run, not one reviewer.
+        except (ProviderError, ConsensusError) as exc:
             return index, exc
 
     tasks = [
@@ -673,7 +677,7 @@ async def handle_challenge(
     try:
         for completed in asyncio.as_completed(tasks):
             i, result = await completed
-            if isinstance(result, ProviderError):
+            if isinstance(result, Exception):
                 failed_ref = challenger_models[i]
                 logger.warning("Challenger %s failed: %s", failed_ref, result)
                 if on_error is not None:
