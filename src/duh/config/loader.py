@@ -11,6 +11,10 @@ Environment variable overrides for provider API keys:
     Each provider's ``api_key_env`` field names an env var (e.g.
     ``ANTHROPIC_API_KEY``).  If the env var is set *and* ``api_key``
     is not already provided, the loader resolves it automatically.
+
+These variables can also come from a ``.env`` file: the nearest one above this
+module (a source checkout, or a project whose virtualenv has duh), then
+``~/.config/duh/.env``. The first value found wins, after the environment itself.
 """
 
 from __future__ import annotations
@@ -32,6 +36,11 @@ def _user_config_path() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "duh" / "config.toml"
+
+
+def _user_env_path() -> Path:
+    """Return the user's .env path, next to the user config file."""
+    return _user_config_path().with_name(".env")
 
 
 def _project_config_path() -> Path:
@@ -136,8 +145,11 @@ def load_config(
     Raises:
         ConfigError: On invalid TOML, missing files, or validation failure.
     """
-    # Load .env file (does not override existing env vars)
+    # Neither .env file overrides existing env vars, so the first one wins.
+    # The bare call searches upward from this module, not from the working
+    # directory, so a standalone install relies on the user's file.
     load_dotenv()
+    load_dotenv(_user_env_path())
 
     merged: dict[str, Any] = {}
 

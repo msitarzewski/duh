@@ -48,6 +48,15 @@ export OPENAI_API_KEY=sk-...
 !!! tip "Add to your shell profile"
     Add the export lines to `~/.bashrc`, `~/.zshrc`, or equivalent so they persist across sessions.
 
+Or keep them in `~/.config/duh/.env`, which duh reads no matter which folder you run it from:
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...
+```
+
+Make the file readable only by you with `chmod 600 ~/.config/duh/.env`.
+
 !!! warning "Both keys recommended"
     duh works best with multiple providers. Cross-model challenges (Claude vs GPT) produce stronger consensus than same-model self-critique.
 

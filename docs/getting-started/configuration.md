@@ -110,6 +110,14 @@ Provider API keys are resolved from environment variables when `api_key_env` is 
 | `DUH_CONFIG` | Path to config file (overrides discovery) |
 | `XDG_CONFIG_HOME` | Base directory for user config (default: `~/.config`) |
 
+You can also set these in a `.env` file, except `XDG_CONFIG_HOME`, which decides where duh looks. The first value found wins:
+
+1. Variables already set in the environment
+2. The nearest `.env` in a folder above duh's own code, such as a source checkout or a project whose virtual environment has duh installed
+3. `~/.config/duh/.env` (or `$XDG_CONFIG_HOME/duh/.env`)
+
+The folder you run duh from doesn't matter: a `.env` there is only read if it's one of these.
+
 ## Override config per command
 
 Every command accepts `--config` to use a specific config file:

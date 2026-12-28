@@ -49,7 +49,7 @@ export PERPLEXITY_API_KEY=pplx-...     # optional: Sonar models (challenger-only
 duh ask "What database should I use for a new SaaS product?"
 ```
 
-Or use a `.env` file (see `.env.example`). Install from this repository; the PyPI package named `duh` is unrelated. For the optional Node.js wrapper, see [like-duh](npm/like-duh/README.md).
+Or put the keys in `~/.config/duh/.env` (see `.env.example`), and duh finds them from any folder. Install from this repository; the PyPI package named `duh` is unrelated. For the optional Node.js wrapper, see [like-duh](npm/like-duh/README.md).
 
 ## Features
 
