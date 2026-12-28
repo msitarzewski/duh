@@ -660,7 +660,7 @@ requires-dist = [
     { name = "ddgs", specifier = ">=9.16.1,<10" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "fpdf2", specifier = ">=2.7" },
-    { name = "google-genai", specifier = ">=1.0,<2" },
+    { name = "google-genai", specifier = ">=1.22,<2" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mcp", specifier = ">=1.0,<2" },
     { name = "mistralai", specifier = ">=2.0,<4" },
