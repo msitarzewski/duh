@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from google import genai
 
 from duh.core.errors import (
     ModelNotFoundError,
@@ -21,6 +24,7 @@ from duh.providers.google import (
     _build_contents,
     _map_error,
 )
+from duh.tools.web_search import MCPWebReadTool, MCPWebSearchTool, WebSearchTool
 
 # ── Helpers ─────────────────────────────────────────────────────
 
@@ -458,3 +462,42 @@ async def test_unbudgeted_google_proxy_remains_available():
     result = await provider.send([PromptMessage("user", "Q")], model.model_id)
     assert result.model_info.pricing_known is False
     client.aio.models.generate_content.assert_awaited_once()
+
+
+# ── Tool schemas ────────────────────────────────────────────────
+
+
+class TestToolSchemas:
+    @pytest.mark.parametrize("tool", [MCPWebReadTool, MCPWebSearchTool, WebSearchTool])
+    async def test_request_carries_tool_schema_unchanged(self, tool: type) -> None:
+        """Google answers 400 if JSON Schema keys land in `parameters`.
+
+        This inspects the request the real SDK builds, which mocks would hide.
+        """
+        sent: list[dict[str, Any]] = []
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content))
+            part = {"content": {"role": "model", "parts": [{"text": "ok"}]}}
+            return httpx.Response(200, json={"candidates": [part]})
+
+        client = genai.Client(
+            api_key="unused",
+            http_options=genai.types.HttpOptions(
+                async_client_args={"transport": httpx.MockTransport(answer)}
+            ),
+        )
+        provider = GoogleProvider(client=client)
+        schema = tool.parameters_schema.fget(object.__new__(tool))
+        await provider.send(
+            [PromptMessage(role="user", content="hi")],
+            "gemini-3.5-flash-lite",
+            tools=[{"name": "t", "description": "d", "parameters": schema}],
+        )
+
+        declared = sent[0]["tools"][0]["functionDeclarations"][0]
+        assert declared == {
+            "name": "t",
+            "description": "d",
+            "parameters_json_schema": schema,
+        }

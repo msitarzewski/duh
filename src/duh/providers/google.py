@@ -163,7 +163,10 @@ class GoogleProvider:
                 genai.types.FunctionDeclaration(
                     name=str(t["name"]),
                     description=str(t.get("description", "")),
-                    parameters=t.get("parameters") or t.get("input_schema", {}),  # type: ignore[arg-type]
+                    # `parameters` takes Google's own Schema type, and the API
+                    # rejects JSON Schema keys such as additionalProperties there.
+                    parameters_json_schema=t.get("parameters")
+                    or t.get("input_schema", {}),
                 )
                 for t in tools
             ]
