@@ -211,6 +211,8 @@ class ToolCallData:
     id: str
     name: str
     arguments: str  # JSON string of arguments
+    # Opaque provider token that must be returned unchanged with this call.
+    signature: str | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
 PROVIDER_ID = "google"
 _KNOWN_MODELS = MODEL_CATALOG[PROVIDER_ID]
 _DEFAULT_CAPS = PROVIDER_CAPS[PROVIDER_ID]
+_LOCAL_CALL_ID = "google-"  # Our own ID, for replies where Gemini sent none.
 
 
 def _map_error(e: Exception) -> Exception:
@@ -67,13 +70,43 @@ def _build_contents(
     """Split PromptMessages into system instruction + contents."""
     system: str | None = None
     contents: list[dict[str, Any]] = []
+    calls: dict[str, str] = {}
 
     for msg in messages:
         if msg.role == "system":
             system = msg.content
+        elif msg.role == "tool":
+            # Gemini wants every reply to one batch of calls in a single turn.
+            call_id = msg.tool_call_id or ""
+            reply: dict[str, Any] = {
+                "name": calls.get(call_id, call_id),
+                "response": {"result": msg.content},
+            }
+            if not call_id.startswith(_LOCAL_CALL_ID):
+                reply["id"] = call_id
+            part = {"function_response": reply}
+            if contents and "function_response" in contents[-1]["parts"][-1]:
+                contents[-1]["parts"].append(part)
+            else:
+                contents.append({"role": "user", "parts": [part]})
         else:
             role = "model" if msg.role == "assistant" else "user"
-            contents.append({"role": role, "parts": [{"text": msg.content}]})
+            parts: list[dict[str, Any]] = []
+            if msg.content or not msg.tool_calls:
+                parts.append({"text": msg.content})
+            for call in msg.tool_calls:
+                calls[call.id] = call.name
+                request: dict[str, Any] = {
+                    "name": call.name,
+                    "args": json.loads(call.arguments),
+                }
+                if not call.id.startswith(_LOCAL_CALL_ID):
+                    request["id"] = call.id
+                call_part: dict[str, Any] = {"function_call": request}
+                if call.signature:
+                    call_part["thought_signature"] = base64.b64decode(call.signature)
+                parts.append(call_part)
+            contents.append({"role": role, "parts": parts})
 
     return system, contents
 
@@ -96,6 +129,11 @@ class GoogleProvider:
     @property
     def provider_id(self) -> str:
         return PROVIDER_ID
+
+    @property
+    def supports_tool_history(self) -> bool:
+        """Gemini gets its own calls and their results back, not a text summary."""
+        return True
 
     def supports_native_search(self, model_id: str) -> bool:
         """Whether this adapter can search natively for this model."""
@@ -209,14 +247,19 @@ class GoogleProvider:
                         text_parts.append(part_text)
                     fc = getattr(part, "function_call", None)
                     if fc and fc.name:
-                        import json
-
                         args = dict(fc.args) if fc.args else {}
+                        call_id = getattr(fc, "id", None)
+                        signature = getattr(part, "thought_signature", None)
                         tool_calls_data.append(
                             ToolCallData(
-                                id=f"google-{fc.name}",
+                                id=call_id
+                                if isinstance(call_id, str) and call_id
+                                else f"{_LOCAL_CALL_ID}{fc.name}",
                                 name=str(fc.name),
                                 arguments=json.dumps(args),
+                                signature=base64.b64encode(signature).decode()
+                                if isinstance(signature, bytes)
+                                else None,
                             )
                         )
         content = "\n\n".join(text_parts)

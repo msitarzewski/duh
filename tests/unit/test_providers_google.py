@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -24,6 +24,8 @@ from duh.providers.google import (
     _build_contents,
     _map_error,
 )
+from duh.tools.augmented_send import tool_augmented_send
+from duh.tools.registry import ToolRegistry
 from duh.tools.web_search import MCPWebReadTool, MCPWebSearchTool, WebSearchTool
 
 # ── Helpers ─────────────────────────────────────────────────────
@@ -501,3 +503,60 @@ class TestToolSchemas:
             "description": "d",
             "parameters_json_schema": schema,
         }
+
+
+class TestToolHistory:
+    async def test_calls_and_results_go_back_as_gemini_sent_them(self) -> None:
+        """Gemini 3 answers 400 if a call comes back without its signature."""
+        sent: list[dict[str, Any]] = []
+        call = {"name": "web_search", "args": {"query": "q"}}
+        turns = [
+            [
+                {"functionCall": call, "thoughtSignature": "c2lnbmF0dXJl"},
+                {"functionCall": {**call, "id": "call-2"}},
+            ],
+            [{"text": "Sourced answer"}],
+        ]
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content))
+            content = {"role": "model", "parts": turns[len(sent) - 1]}
+            return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+        client = genai.Client(
+            api_key="unused",
+            http_options=genai.types.HttpOptions(
+                async_client_args={"transport": httpx.MockTransport(answer)}
+            ),
+        )
+
+        class Search:
+            name = "web_search"
+            description = "d"
+            parameters_schema: ClassVar[dict[str, Any]] = {"type": "object"}
+
+            async def execute(self, **kwargs: Any) -> str:
+                return "found it"
+
+        registry = ToolRegistry()
+        registry.register(Search())
+        result = await tool_augmented_send(
+            GoogleProvider(client=client),
+            "gemini-3.1-pro-preview",
+            [PromptMessage(role="user", content="hi")],
+            registry,
+        )
+
+        assert result.content == "Sourced answer"
+        reply = {"name": "web_search", "response": {"result": "found it"}}
+        assert sent[1]["contents"] == [
+            {"role": "user", "parts": [{"text": "hi"}]},
+            {"role": "model", "parts": turns[0]},
+            {
+                "role": "user",
+                "parts": [
+                    {"functionResponse": reply},
+                    {"functionResponse": {**reply, "id": "call-2"}},
+                ],
+            },
+        ]
